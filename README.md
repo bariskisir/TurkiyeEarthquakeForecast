@@ -32,13 +32,14 @@ Open [http://localhost:3000](http://localhost:3000).
 
 The request path is split into explicit, testable boundaries:
 
-- `catalog-domain.ts` validates, normalises, deduplicates, and projects recent events without filesystem or network access.
-- `sismik-client.ts` owns provider pagination, retry timing, and bounded 28-day refresh windows.
-- `catalog-service.ts` coalesces daily UTC+3 refreshes and merges append-only updates through injected persistence adapters.
-- `forecast/` builds one immutable base field per Türkiye calendar day and derives the full method/threshold/count matrix without shared mutable state.
-- `forecast-cache.ts` coordinates memory, local temporary files, B2 bundles, stale fallback, locking, and pruning.
-- `forecast-service.ts` assembles API responses while `app/api/forecast/route.ts` remains a thin HTTP adapter.
-- Dashboard hooks own preferences, validated fetching, Türkiye-midnight refresh scheduling, and reducer-driven selection state; presentation is split into controls, workspace, map, modal, and recent-event components.
+- `lib/catalog/domain.ts` validates, normalises, deduplicates, and projects recent events without filesystem or network access.
+- `lib/catalog/sismik.ts` owns provider pagination, retry timing, and bounded 28-day refresh windows.
+- `lib/catalog/service.ts` coalesces daily UTC+3 refreshes and merges append-only updates through injected persistence adapters.
+- `lib/catalog/repository.ts` and `lib/storage/b2.ts` handle bundled shards, temp shards, B2 daily snapshots, and cache hydration.
+- `lib/forecast/` builds one immutable base field per Türkiye calendar day and derives the full method/threshold/count matrix without shared mutable state.
+- `lib/forecast-cache.ts` coordinates memory, local temporary files, B2 bundles, stale fallback, locking, and pruning.
+- `lib/forecast-service.ts` assembles API responses while `app/api/forecast/route.ts` remains a thin HTTP adapter.
+- Dashboard hooks (`hooks/usePreferences.ts`, `hooks/useForecastData.ts`, `hooks/useDashboardSelection.ts`) own preferences, validated fetching, Türkiye-midnight refresh scheduling, and reducer-driven selection state; presentation is split into controls, workspace, map, modal, and recent-event components.
 
 Vitest covers numerical primitives, catalogue parsing and orchestration, provider behavior, cache locking/fallback, API responses, dashboard interactions, and a deterministic golden forecast matrix. The bundled `data/*.json` files are never modified by tests.
 
@@ -48,9 +49,8 @@ Vitest covers numerical primitives, catalogue parsing and orchestration, provide
 - Next.js 16
 - React 19
 - TypeScript
-- Bootstrap 5
-- Sass/SCSS
-- Leaflet
+- Plain CSS design tokens and responsive layout
+- Leaflet (direct client-only integration)
 - OpenStreetMap and CARTO basemaps
 - Backblaze B2 S3-compatible object storage
 - Vercel serverless functions and CDN caching
@@ -67,7 +67,7 @@ Daily forecast reads send the requested date as an S3 filename prefix, so histor
 
 ## Forecast Method
 
-The forecast engine is a modular **ETAS (Epidemic-Type Aftershock Sequence)** spatio-temporal point-process model enhanced with catalogue-derived seismicity indicators and a long-term large-event repeat layer. It is computed entirely from the bundled historical/instrumental earthquake catalogue — no waveform data, no GNSS, and no neural-network training at request time. The source code lives under `src/lib/forecast/` in 20+ focused modules.
+The forecast engine is a modular **ETAS (Epidemic-Type Aftershock Sequence)** spatio-temporal point-process model enhanced with catalogue-derived seismicity indicators and a long-term large-event repeat layer. It is computed entirely from the bundled historical/instrumental earthquake catalogue — no waveform data, no GNSS, and no neural-network training at request time. The source code lives under `src/lib/forecast/` in focused modules for config, numeric/geometry helpers, catalogue statistics, declustering, ETAS kernels/intensities, indicators, recurrence, field building, scoring/ranking, and diagnostics.
 
 ### Selectable Map Methods
 

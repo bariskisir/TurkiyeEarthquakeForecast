@@ -1,4 +1,4 @@
 /**
- * @fileoverview Defines the vitest.setup repository configuration module and makes its contracts, integration responsibilities, side effects, and fallback behavior explicit to maintainers.
+ * @fileoverview Registers jest-dom matchers for the Vitest test environment.
  */
 import "@testing-library/jest-dom/vitest";

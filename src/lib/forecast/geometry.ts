@@ -1,71 +1,50 @@
 /**
- * @fileoverview Implements the geometry stage of the forecast engine with deterministic catalogue-only calculations shared by every forecast method and magnitude threshold.
+ * @fileoverview Geospatial helpers for the 0.5-degree forecast grid: row/column
+ * projection, containment, great-circle and flat-regional distances, and cell areas.
  */
-// ---------------------------------------------------------------------------
-// Geospatial helpers: grid projection, region containment, distance.
-// ---------------------------------------------------------------------------
 import {
-  LATITUDE_MINIMUM,
-  LATITUDE_MAXIMUM,
-  LONGITUDE_MINIMUM,
-  LONGITUDE_MAXIMUM,
   CELL_DEGREES,
-  LATITUDE_CELL_COUNT,
-  LONGITUDE_CELL_COUNT,
-  TOTAL_CELL_COUNT,
-  KILOMETRES_PER_DEGREE,
   DEGREES_TO_RADIANS,
+  KILOMETRES_PER_DEGREE,
+  LATITUDE_CELL_COUNT,
+  LATITUDE_MAXIMUM,
+  LATITUDE_MINIMUM,
+  LONGITUDE_CELL_COUNT,
+  LONGITUDE_MAXIMUM,
+  LONGITUDE_MINIMUM,
 } from "./config";
 
-/**
- * Return the 0-based grid row for a given latitude.
- * Rows grow south → north.
- */
+/** Grid row for a latitude; rows grow south to north. */
 export function latitudeToRow(latitude: number): number {
   return Math.floor((latitude - LATITUDE_MINIMUM) / CELL_DEGREES);
 }
 
-/**
- * Return the 0-based grid column for a given longitude.
- * Columns grow west → east.
- */
+/** Grid column for a longitude; columns grow west to east. */
 export function longitudeToColumn(longitude: number): number {
   return Math.floor((longitude - LONGITUDE_MINIMUM) / CELL_DEGREES);
 }
 
-/**
- * The centre latitude of a grid row.
- */
+/** Centre latitude of a grid row. */
 export function rowToLatitude(row: number): number {
   return LATITUDE_MINIMUM + (row + 0.5) * CELL_DEGREES;
 }
 
-/**
- * The centre longitude of a grid column.
- */
+/** Centre longitude of a grid column. */
 export function columnToLongitude(column: number): number {
   return LONGITUDE_MINIMUM + (column + 0.5) * CELL_DEGREES;
 }
 
-/**
- * 1-D index into the cell array (row-major, cols vary fastest).
- */
+/** Row-major index into the cell array (columns vary fastest). */
 export function cellIndex(row: number, column: number): number {
   return row * LONGITUDE_CELL_COUNT + column;
 }
 
-/**
- * Reverse: given a 1-D index, return [row, col].
- */
+/** Inverse of `cellIndex`: returns [row, column]. */
 export function indexToRowCol(index: number): [number, number] {
-  const row = Math.floor(index / LONGITUDE_CELL_COUNT);
-  const col = index % LONGITUDE_CELL_COUNT;
-  return [row, col];
+  return [Math.floor(index / LONGITUDE_CELL_COUNT), index % LONGITUDE_CELL_COUNT];
 }
 
-/**
- * Check whether a point lies inside the valid grid region.
- */
+/** True when a coordinate lies inside the half-open study rectangle. */
 export function pointInRegion(latitude: number, longitude: number): boolean {
   return (
     latitude >= LATITUDE_MINIMUM &&
@@ -75,9 +54,7 @@ export function pointInRegion(latitude: number, longitude: number): boolean {
   );
 }
 
-/**
- * Check whether a grid cell (row, col) is valid.
- */
+/** True when a grid coordinate is inside bounds. */
 export function cellInGrid(row: number, column: number): boolean {
   return (
     row >= 0 &&
@@ -87,9 +64,7 @@ export function cellInGrid(row: number, column: number): boolean {
   );
 }
 
-/**
- * Haversine great-circle distance between two lat/lon points (in km).
- */
+/** Haversine great-circle distance in kilometres. */
 export function haversineDistanceKm(
   latitude1: number,
   longitude1: number,
@@ -110,15 +85,7 @@ export function haversineDistanceKm(
   return KILOMETRES_PER_DEGREE * (c / DEGREES_TO_RADIANS);
 }
 
-/**
- * Fast approximate distance using a flat-Earth formula, accurate for
- * regional-scale distances (< 500 km).  Avoids trig calls.
- *
- *   dx_km = Δlon_deg * cos(lat_rad) * KM_PER_DEG
- *   dy_km = Δlat_deg * KM_PER_DEG
- *
- * @param cosineLatitude Precomputed cos(latitude_center * DEG_TO_RAD) for the reference latitude.
- */
+/** Flat-Earth regional distance in km using a precomputed cosine of the reference latitude. */
 export function flatDistanceKm(
   deltaLatitude: number,
   deltaLongitude: number,
@@ -129,26 +96,21 @@ export function flatDistanceKm(
   return Math.hypot(deltaXKm, deltaYKm);
 }
 
-/**
- * Area of a grid cell (km²) at the given centre latitude.
- * Accounts for the convergence of meridians via cos(lat).
- */
+/** Cell area in km² at the row centre, corrected for meridian convergence. */
 export function cellAreaKm2(row: number): number {
-  const centreLatitude = rowToLatitude(row);
-  const cosineLatitude = Math.cos(centreLatitude * DEGREES_TO_RADIANS);
-  return CELL_DEGREES * KILOMETRES_PER_DEGREE * CELL_DEGREES * KILOMETRES_PER_DEGREE * cosineLatitude;
+  const cosineLatitude = Math.cos(rowToLatitude(row) * DEGREES_TO_RADIANS);
+  return (
+    CELL_DEGREES *
+    KILOMETRES_PER_DEGREE *
+    CELL_DEGREES *
+    KILOMETRES_PER_DEGREE *
+    cosineLatitude
+  );
 }
 
-/**
- * Precomputed cell areas for every row.
- */
 let cachedCellAreas: Float64Array | null = null;
 
-/**
- * Performs the precompute cell areas operation for the geometry stage of the forecast engine, centralizing the calculation, state transition, side effects, and fallback semantics used by callers.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
+/** Lazily computed cell areas indexed by grid row. */
 export function precomputeCellAreas(): Float64Array {
   if (cachedCellAreas) return cachedCellAreas;
   cachedCellAreas = new Float64Array(LATITUDE_CELL_COUNT);

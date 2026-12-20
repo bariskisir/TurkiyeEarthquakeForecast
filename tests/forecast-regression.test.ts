@@ -1,5 +1,6 @@
 /**
- * @fileoverview Defines the forecast regression.test Vitest specification, documenting expected success, failure, edge-case, and regression behavior without modifying immutable catalogue data.
+ * @fileoverview Golden regression matrix guarding numerical parity of every forecast
+ * method and magnitude threshold against the original engine snapshot.
  */
 import { describe, expect, test } from "vitest";
 import { calculateForecasts } from "@/lib/forecast";
@@ -18,21 +19,23 @@ const cases: [ForecastMethod, MagnitudeThreshold][] = [
 describe("forecast regression", () => {
   test("keeps the supported method and threshold matrix stable", () => {
     const catalog = createForecastCatalog();
-    const result = Object.fromEntries(cases.map(([method, threshold]) => [
-      `${method}-m${threshold}`,
-      calculateForecasts(catalog, threshold, REFERENCE_TIMESTAMP, 8, method).map((point) => ({
-        rank: point.rank,
-        latitude: point.latitude,
-        longitude: point.longitude,
-        relativeScore: point.relativeScore,
-        level: point.signalLevel,
-        background: point.indicators.backgroundRateAnnual,
-        triggered: point.indicators.triggeredRateAnnual,
-        bValue: point.indicators.bValue,
-        recurrence: point.indicators.recurrenceProbability30Years,
-        raw: point.indicators.rawCompositeScore,
-      })),
-    ]));
+    const result = Object.fromEntries(
+      cases.map(([method, threshold]) => [
+        `${method}-m${threshold}`,
+        calculateForecasts(catalog, threshold, REFERENCE_TIMESTAMP, 8, method).map((point) => ({
+          rank: point.rank,
+          latitude: point.latitude,
+          longitude: point.longitude,
+          relativeScore: point.relativeScore,
+          level: point.signalLevel,
+          background: point.indicators.backgroundRateAnnual,
+          triggered: point.indicators.triggeredRateAnnual,
+          bValue: point.indicators.bValue,
+          recurrence: point.indicators.recurrenceProbability30Years,
+          raw: point.indicators.rawCompositeScore,
+        })),
+      ]),
+    );
     expect(result).toMatchSnapshot();
   });
 });

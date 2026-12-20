@@ -1,7 +1,7 @@
 /**
  * @fileoverview Provides the complete Turkish and English privacy/KVKK notice used by the public privacy route.
  */
-import type { Locale } from "@/lib/i18n";
+import type { Locale } from "@/lib/types";
 
 interface PrivacyNoticeContent {
   pageTitle: string;

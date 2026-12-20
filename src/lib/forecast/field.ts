@@ -1,35 +1,129 @@
 /**
- * @fileoverview Implements the field builder stage of the forecast engine with deterministic catalogue-only calculations shared by every forecast method and magnitude threshold.
+ * @fileoverview Base field construction: prepares the model context, builds the
+ * per-cell ETAS/indicator field once, and derives threshold-scaled scored cells.
  */
 import type { CatalogEarthquake, MagnitudeThreshold } from "@/lib/types";
-import { DAYS_PER_YEAR, SECONDS_PER_DAY } from "@/lib/time";
+import { DAYS_PER_YEAR, SECONDS_PER_DAY, SECONDS_PER_YEAR } from "@/lib/time";
 import {
-  TOTAL_CELL_COUNT,
+  CALIBRATION_WINDOW_YEARS,
+  INDICATOR_WINDOW_YEARS,
   LONGITUDE_CELL_COUNT,
   RATE_CHANGE_RECENT_WINDOW_DAYS,
   SCORING_WEIGHTS,
+  TOTAL_CELL_COUNT,
 } from "./config";
 import { columnToLongitude, precomputeCellAreas, rowToLatitude } from "./geometry";
-import type { BaseCellField, ThresholdCellField } from "./types";
-import { computeLocalBValues, expectedMaximumMagnitude, gutenbergRichterScaleFactor } from "./gutenberg-richter";
-import { buildBackgroundIntensity } from "./background-intensity";
-import { buildTriggeredIntensity } from "./triggered-intensity";
-import { computeCoefficientOfVariation, computeRateChangeZValue, computeMagnitudeDeficit, computeMeanQuality } from "./seismicity-indicators";
-import { computeGRNormalisation, computeNaturalTimeProgress } from "./nowcasting";
+import {
+  computeLocalBValues,
+  estimateCompletenessMagnitude,
+  estimateGlobalBValue,
+  expectedMaximumMagnitude,
+  gutenbergRichterScaleFactor,
+  prepareEvents,
+} from "./catalog";
+import { declusterGardnerKnopoff } from "./declustering";
+import { buildBackgroundIntensity, buildTriggeredIntensity } from "./etas";
+import {
+  accumulateCells,
+  buildHistoricalMaximumMagnitude,
+  buildNeighbourhoodStatistics,
+  computeCoefficientOfVariation,
+  computeGRNormalisation,
+  computeMagnitudeDeficit,
+  computeMeanQuality,
+  computeNaturalTimeProgress,
+  computeRateChangeZValue,
+} from "./indicators";
+import {
+  buildLargeEventRecurrenceField,
+  emptyLargeEventRecurrenceEstimate,
+} from "./recurrence";
 import { computeRawCompositeScore } from "./scoring";
-import { emptyLargeEventRecurrenceEstimate } from "./large-event-recurrence";
-import { prepareForecastModelContext } from "./model-context";
-import { accumulateCells, buildHistoricalMaximumMagnitude, buildNeighbourhoodStatistics } from "./cell-statistics";
+import type { BaseCellField, LargeEventRecurrenceEstimate, PreparedEvent, ThresholdCellField } from "./types";
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
+export interface ForecastModelContext {
+  rawPrepared: PreparedEvent[];
+  eventsAboveMc: PreparedEvent[];
+  backgroundEvents: PreparedEvent[];
+  indicatorEvents: PreparedEvent[];
+  largeEventRecurrence: Record<6 | 7, LargeEventRecurrenceEstimate[]>;
+  completenessMagnitude: number;
+  globalBValue: number;
+  catalogueSpanDays: number;
+  indicatorSpanDays: number;
+  indicatorStartTimestamp: number;
+}
 
 /**
- * Creates empty cell field for the field builder stage of the forecast engine, including the validation and edge cases encoded by its typed contract.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
+ * Prepares the calibration and indicator windows: trailing 10-year completeness and
+ * b-value estimation (fallback to all events when fewer than 200 recent events),
+ * Gardner-Knopoff declustering, and the trailing 5-year indicator slice.
  */
+export function prepareForecastModelContext(
+  catalogueEvents: readonly CatalogEarthquake[],
+  currentTimestamp: number,
+): ForecastModelContext {
+  const rawPrepared = prepareEvents(catalogueEvents, currentTimestamp);
+  const largeEventRecurrence = buildLargeEventRecurrenceField(rawPrepared, currentTimestamp);
+
+  const calibrationStartTimestamp = currentTimestamp - CALIBRATION_WINDOW_YEARS * SECONDS_PER_YEAR;
+  let calibrationPrepared = rawPrepared.filter(
+    (event) => event.timestamp >= calibrationStartTimestamp,
+  );
+  const usesRollingCalibration = calibrationPrepared.length >= 200;
+  if (!usesRollingCalibration) calibrationPrepared = rawPrepared;
+
+  const magnitudes = new Float64Array(calibrationPrepared.length);
+  for (let index = 0; index < calibrationPrepared.length; index++) {
+    magnitudes[index] = calibrationPrepared[index].magnitude;
+  }
+  const completenessMagnitude = estimateCompletenessMagnitude(magnitudes, magnitudes.length);
+  const globalBValue = estimateGlobalBValue(
+    magnitudes,
+    magnitudes.length,
+    completenessMagnitude,
+  );
+
+  const eventsAboveMc = calibrationPrepared
+    .filter((event) => event.magnitude >= completenessMagnitude - 1e-9)
+    .sort((left, right) => left.timestamp - right.timestamp);
+  declusterGardnerKnopoff(eventsAboveMc);
+  const backgroundEvents = eventsAboveMc.filter((event) => event.isBackground);
+
+  const indicatorStartTimestamp = currentTimestamp - INDICATOR_WINDOW_YEARS * SECONDS_PER_YEAR;
+  const indicatorEvents = eventsAboveMc.filter(
+    (event) => event.timestamp >= indicatorStartTimestamp,
+  );
+  const earliestTimestamp = eventsAboveMc[0]?.timestamp ?? currentTimestamp;
+  const catalogueSpanDays = Math.max(
+    1,
+    (currentTimestamp -
+      (usesRollingCalibration
+        ? Math.max(calibrationStartTimestamp, earliestTimestamp)
+        : earliestTimestamp)) /
+      SECONDS_PER_DAY,
+  );
+  const indicatorEarliestTimestamp = indicatorEvents[0]?.timestamp ?? currentTimestamp;
+  const indicatorSpanDays = Math.max(
+    1,
+    (currentTimestamp - Math.max(indicatorStartTimestamp, indicatorEarliestTimestamp)) /
+      SECONDS_PER_DAY,
+  );
+
+  return {
+    rawPrepared,
+    eventsAboveMc,
+    backgroundEvents,
+    indicatorEvents,
+    largeEventRecurrence,
+    completenessMagnitude,
+    globalBValue,
+    catalogueSpanDays,
+    indicatorSpanDays,
+    indicatorStartTimestamp,
+  };
+}
+
 function createEmptyCellField(cellIndex: number): BaseCellField {
   return {
     gridRow: Math.floor(cellIndex / LONGITUDE_CELL_COUNT),
@@ -62,21 +156,12 @@ function createEmptyCellField(cellIndex: number): BaseCellField {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Main builder
-// ---------------------------------------------------------------------------
-
-/**
- * Builds field for the field builder stage of the forecast engine, including the validation and edge cases encoded by its typed contract.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
+/** Builds the immutable per-cell base field shared across methods and thresholds. */
 export function buildField(
   catalogueEvents: readonly CatalogEarthquake[],
   currentTimestamp: number,
 ): BaseCellField[] {
   precomputeCellAreas();
-
   const context = prepareForecastModelContext(catalogueEvents, currentTimestamp);
   const {
     backgroundEvents,
@@ -90,63 +175,41 @@ export function buildField(
     largeEventRecurrence,
     rawPrepared,
   } = context;
-  const accumulators = accumulateCells(eventsAboveMc, completenessMagnitude, currentTimestamp, indicatorStartTimestamp);
 
-  // =====================================================================
-  // STAGE 4: Background intensity μ(x, y) (Pass 2)
-  // =====================================================================
-
+  const accumulators = accumulateCells(
+    eventsAboveMc,
+    completenessMagnitude,
+    currentTimestamp,
+    indicatorStartTimestamp,
+  );
   const backgroundIntensity = buildBackgroundIntensity(backgroundEvents, catalogueSpanDays);
-
-  // =====================================================================
-  // STAGE 5: Triggered intensity λ_trig(x, y) (Pass 3)
-  // =====================================================================
-
   const triggeredIntensity = buildTriggeredIntensity(
     eventsAboveMc,
     completenessMagnitude,
     globalBValue,
     currentTimestamp,
   );
-
   const neighbourhood = buildNeighbourhoodStatistics(accumulators, indicatorEvents);
   const historicalMaxMagnitude = buildHistoricalMaximumMagnitude(rawPrepared);
-
-  // =====================================================================
-  // STAGE 7: Local b-values for every cell that has enough neighbourhood data
-  // =====================================================================
-
   const localBValues = computeLocalBValues(
     neighbourhood.magnitudeSum,
     neighbourhood.magnitudeCount,
     completenessMagnitude,
   );
-
-  // =====================================================================
-  // STAGE 8: Assemble CellField array (Pass 5)
-  // =====================================================================
-
   const indicatorSpanYears = indicatorSpanDays / DAYS_PER_YEAR;
   const grNormalisation = computeGRNormalisation(globalBValue);
-
   const cells: BaseCellField[] = [];
 
   for (let idx = 0; idx < TOTAL_CELL_COUNT; idx++) {
     const cell = createEmptyCellField(idx);
-    const acc = accumulators[idx];
 
-    // Intensity components
     cell.backgroundRatePerDay = backgroundIntensity[idx];
     cell.triggeredRatePerDay = triggeredIntensity[idx];
     cell.totalRatePerDay = cell.backgroundRatePerDay + cell.triggeredRatePerDay;
 
-    // Skip empty cells
-    if (cell.totalRatePerDay <= 0 && neighbourhood.simpleCount[idx] <= 0) {
-      continue;
-    }
+    if (cell.totalRatePerDay <= 0 && neighbourhood.simpleCount[idx] <= 0) continue;
     if (neighbourhood.simpleCount[idx] <= 0) continue;
 
-    // Centroid (neighbourhood-weighted)
     if (neighbourhood.centroidWeight[idx] > 0) {
       cell.latitude = neighbourhood.latitudeWeighted[idx] / neighbourhood.centroidWeight[idx];
       cell.longitude = neighbourhood.longitudeWeighted[idx] / neighbourhood.centroidWeight[idx];
@@ -155,11 +218,8 @@ export function buildField(
       cell.longitude = columnToLongitude(cell.gridCol);
     }
 
-    // G-R
     cell.globalMc = completenessMagnitude;
     cell.globalBValue = globalBValue;
-
-    // Local b-value
     if (Number.isFinite(localBValues[idx])) {
       cell.localBValue = localBValues[idx];
       const anomaly = globalBValue - localBValues[idx];
@@ -167,18 +227,13 @@ export function buildField(
     }
 
     cell.catalogueSpanDays = catalogueSpanDays;
-
-    // Magnitude
     cell.maximumMagnitude = historicalMaxMagnitude[idx];
-
-    // Quality
     cell.qualityWeightedCount = neighbourhood.qualityWeightedCount[idx];
     cell.meanQuality = computeMeanQuality(
       neighbourhood.qualitySum[idx],
       neighbourhood.qualityCount[idx],
     );
 
-    // Recency
     cell.lastEventTimestamp = neighbourhood.lastTimestamp[idx];
     if (neighbourhood.lastTimestamp[idx] > 0) {
       cell.lastEventMagnitude = neighbourhood.lastMagnitude[idx];
@@ -186,21 +241,14 @@ export function buildField(
         (currentTimestamp - neighbourhood.lastTimestamp[idx]) / SECONDS_PER_DAY;
     }
 
-    // --- Indicators ---
-
-    // Energy rate
     if (indicatorSpanYears > 0 && neighbourhood.sqrtEnergySum[idx] > 0) {
       cell.energyRatePerYear = neighbourhood.sqrtEnergySum[idx] / indicatorSpanYears;
     }
-
-    // Coefficient of variation
     cell.coefficientOfVariation = computeCoefficientOfVariation(
       neighbourhood.interEventGapSum[idx],
       neighbourhood.interEventGapSumOfSquares[idx],
       neighbourhood.interEventGapCount[idx],
     );
-
-    // Natural-time potential
     if (neighbourhood.hadTargetEvent[idx]) {
       cell.naturalTimeProgress = computeNaturalTimeProgress(
         neighbourhood.naturalTimeSmallCount[idx],
@@ -208,16 +256,12 @@ export function buildField(
         neighbourhood.hadTargetEvent[idx] === 1,
       );
     }
-
-    // Rate change z-value
     cell.rateChangeZValue = computeRateChangeZValue(
       neighbourhood.recentEventCount[idx],
       neighbourhood.fullEventCount[idx],
       RATE_CHANGE_RECENT_WINDOW_DAYS,
       indicatorSpanDays,
     );
-
-    // Magnitude deficit
     const expectedMaxMag = expectedMaximumMagnitude(
       neighbourhood.simpleCount[idx],
       globalBValue,
@@ -232,25 +276,13 @@ export function buildField(
       6: largeEventRecurrence[6][idx],
       7: largeEventRecurrence[7][idx],
     };
-
     cells.push(cell);
   }
 
   return cells;
 }
 
-// ---------------------------------------------------------------------------
-// Apply a magnitude threshold to each cell field.
-//
-// This is separated from buildField so the same cached field can be reused
-// for multiple thresholds (M5+, M6+, M7+) in one API call.
-// ---------------------------------------------------------------------------
-
-/**
- * Applies threshold for the field builder stage of the forecast engine, including the validation and edge cases encoded by its typed contract.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
+/** Scales each cell to a target magnitude threshold and computes its composite score. */
 export function applyThreshold(
   cells: readonly BaseCellField[],
   threshold: MagnitudeThreshold,
@@ -261,26 +293,28 @@ export function applyThreshold(
       threshold,
       cell.globalMc,
     );
-
     const totalRatePerDay = cell.totalRatePerDay * effectiveScale;
-    const bgPerDay = cell.backgroundRatePerDay * effectiveScale;
-    const trigPerDay = cell.triggeredRatePerDay * effectiveScale;
+    const backgroundPerDay = cell.backgroundRatePerDay * effectiveScale;
+    const triggeredPerDay = cell.triggeredRatePerDay * effectiveScale;
 
     const thresholdCell: ThresholdCellField = {
       ...cell,
       threshold,
       annualRateAtThreshold: totalRatePerDay * DAYS_PER_YEAR,
-      backgroundAnnualRateAtThreshold: bgPerDay * DAYS_PER_YEAR,
-      triggeredAnnualRateAtThreshold: trigPerDay * DAYS_PER_YEAR,
-      clusteringRatio: cell.totalRatePerDay > 0
-      ? cell.triggeredRatePerDay / cell.totalRatePerDay
-      : 0,
+      backgroundAnnualRateAtThreshold: backgroundPerDay * DAYS_PER_YEAR,
+      triggeredAnnualRateAtThreshold: triggeredPerDay * DAYS_PER_YEAR,
+      clusteringRatio:
+        cell.totalRatePerDay > 0 ? cell.triggeredRatePerDay / cell.totalRatePerDay : 0,
       rawCompositeScore: 0,
       displayScore: 0,
     };
     return {
       ...thresholdCell,
-      rawCompositeScore: computeRawCompositeScore(thresholdCell, SCORING_WEIGHTS[threshold], threshold),
+      rawCompositeScore: computeRawCompositeScore(
+        thresholdCell,
+        SCORING_WEIGHTS[threshold],
+        threshold,
+      ),
     };
   });
 }

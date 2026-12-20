@@ -1,45 +1,62 @@
 /**
- * @fileoverview Defines the catalog service.test Vitest specification, documenting expected success, failure, edge-case, and regression behavior without modifying immutable catalogue data.
+ * @fileoverview Catalogue service orchestration tests: same-day reuse, revision
+ * merging, degraded fallback, atomic persistence retry, and snapshot validation.
  */
 import { describe, expect, test, vi } from "vitest";
-import { createCatalogAccumulator, finalizeCatalog, mergeRawEvents, type RawCatalogEarthquake } from "@/lib/catalog-domain";
-import { createCatalogService, validDailyCatalogSnapshot, type CacheMetadata, type CatalogServiceDependencies } from "@/lib/catalog-service";
+import {
+  createCatalogAccumulator,
+  finalizeCatalog,
+  mergeRawEvents,
+  type RawCatalogEarthquake,
+} from "@/lib/catalog/domain";
+import {
+  createCatalogService,
+  validDailyCatalogSnapshot,
+  type CacheMetadata,
+  type CatalogServiceDependencies,
+} from "@/lib/catalog/service";
 
 const now = new Date("2026-07-14T10:30:00.000Z");
 
-/**
- * Builds a minimal deterministic raw earthquake record for the surrounding test scenario.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
 function raw(id: number, magnitude = 4): RawCatalogEarthquake {
-  return { id, event_id: `event-${id}`, occurred_at: `2026-07-${String(10 + id).padStart(2, "0")} 10:00:00`, latitude: 39, longitude: 35, magnitude, source: "afad", sources: [{ magnitude }] };
+  return {
+    id,
+    event_id: `event-${id}`,
+    occurred_at: `2026-07-${String(10 + id).padStart(2, "0")} 10:00:00`,
+    latitude: 39,
+    longitude: 35,
+    magnitude,
+    source: "afad",
+    sources: [{ magnitude }],
+  };
 }
 
-/**
- * Performs the dependencies operation for the catalog service.test Vitest specification, centralizing the calculation, state transition, side effects, and fallback semantics used by callers.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
-function dependencies(incoming: RawCatalogEarthquake[] = [], metadata: CacheMetadata | null = null): CatalogServiceDependencies {
+function dependencies(
+  incoming: RawCatalogEarthquake[] = [],
+  metadata: CacheMetadata | null = null,
+): CatalogServiceDependencies {
   const accumulator = createCatalogAccumulator();
   mergeRawEvents(accumulator, [raw(1)], false);
   return {
-    loadCatalog: vi.fn(async () => ({ accumulator, data: finalizeCatalog(accumulator), metadata })),
+    loadCatalog: vi.fn(async () => ({
+      accumulator,
+      data: finalizeCatalog(accumulator),
+      metadata,
+    })),
     fetchLatestEvents: vi.fn(async () => incoming),
     persistDailySnapshot: vi.fn(async () => undefined),
-    /**
-     * Performs the now operation for the catalog service.test Vitest specification, centralizing the calculation, state transition, side effects, and fallback semantics used by callers.
-     *
-     * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
-     */
     now: () => now,
   };
 }
 
 describe("catalog service", () => {
   test("reuses metadata already checked on the current Türkiye day", async () => {
-    const metadata: CacheMetadata = { checkedDayTrt: "2026-07-14", dataUpdatedAtUtc: now.toISOString(), providerStatus: "current", providerMessage: "current" };
+    const metadata: CacheMetadata = {
+      checkedDayTrt: "2026-07-14",
+      dataUpdatedAtUtc: now.toISOString(),
+      providerStatus: "current",
+      providerMessage: "current",
+    };
     const deps = dependencies([], metadata);
     const result = await createCatalogService(deps).getCatalog();
     expect(result.metadata).toEqual(metadata);
@@ -63,7 +80,9 @@ describe("catalog service", () => {
 
   test("serves the loaded catalog when the provider fails", async () => {
     const deps = dependencies();
-    deps.fetchLatestEvents = vi.fn(async () => { throw new Error("offline"); });
+    deps.fetchLatestEvents = vi.fn(async () => {
+      throw new Error("offline");
+    });
     const result = await createCatalogService(deps).getCatalog();
     expect(result.events).toHaveLength(1);
     expect(result.metadata.providerStatus).toBe("degraded");
@@ -72,7 +91,9 @@ describe("catalog service", () => {
 
   test("retries after atomic persistence fails instead of marking the day complete", async () => {
     const deps = dependencies([raw(2)]);
-    deps.persistDailySnapshot = vi.fn(async () => { throw new Error("B2 unavailable"); });
+    deps.persistDailySnapshot = vi.fn(async () => {
+      throw new Error("B2 unavailable");
+    });
     const service = createCatalogService(deps);
     const first = await service.getCatalog();
     const second = await service.getCatalog();
@@ -83,7 +104,12 @@ describe("catalog service", () => {
   });
 
   test("validates atomic daily snapshots containing metadata and provider events", () => {
-    const metadata: CacheMetadata = { checkedDayTrt: "2026-07-14", dataUpdatedAtUtc: now.toISOString(), providerStatus: "updated", providerMessage: "updated" };
+    const metadata: CacheMetadata = {
+      checkedDayTrt: "2026-07-14",
+      dataUpdatedAtUtc: now.toISOString(),
+      providerStatus: "updated",
+      providerMessage: "updated",
+    };
     expect(validDailyCatalogSnapshot({ metadata, events: [raw(2)] })).toBe(true);
     expect(validDailyCatalogSnapshot({ metadata, events: null })).toBe(false);
   });

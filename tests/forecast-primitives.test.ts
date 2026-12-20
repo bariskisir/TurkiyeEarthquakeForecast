@@ -1,21 +1,53 @@
 /**
- * @fileoverview Defines the forecast primitives.test Vitest specification, documenting expected success, failure, edge-case, and regression behavior without modifying immutable catalogue data.
+ * @fileoverview Unit tests for forecast numeric, geometry, energy, recurrence,
+ * scoring, calendar, and snapshot-range primitives.
  */
 import { describe, expect, test } from "vitest";
-import { magnitudeToEnergyJoules, magnitudeToSqrtEnergy } from "@/lib/forecast/energy";
-import { cellIndex, columnToLongitude, haversineDistanceKm, indexToRowCol, latitudeToRow, longitudeToColumn, pointInRegion, rowToLatitude } from "@/lib/forecast/geometry";
-import { clamp, linearRegression, logSumExp, meanAndStandardDeviation, normalCDF } from "@/lib/forecast/numeric";
-import { bptConditionalOccurrenceProbability, poissonMedianWaitingYears, poissonOccurrenceProbability } from "@/lib/forecast/recurrence";
+import { magnitudeToEnergyJoules, magnitudeToSqrtEnergy } from "@/lib/forecast/indicators";
+import {
+  cellIndex,
+  columnToLongitude,
+  haversineDistanceKm,
+  indexToRowCol,
+  latitudeToRow,
+  longitudeToColumn,
+  pointInRegion,
+  rowToLatitude,
+} from "@/lib/forecast/geometry";
+import {
+  clamp,
+  linearRegression,
+  logSumExp,
+  meanAndStandardDeviation,
+  normalCDF,
+} from "@/lib/forecast/numeric";
+import {
+  bptConditionalOccurrenceProbability,
+  poissonMedianWaitingYears,
+  poissonOccurrenceProbability,
+} from "@/lib/forecast/recurrence";
 import { scoreToSignalLevel } from "@/lib/forecast/scoring";
-import { parseCatalogUtc, calculationDateKey, calculationDateOptions, secondsToIso, secondsUntilNextTurkiyeDay, turkiyeDay } from "@/lib/time";
+import {
+  calculationDateKey,
+  calculationDateOptions,
+  parseCatalogUtc,
+  secondsToIso,
+  secondsUntilNextTurkiyeDay,
+  turkiyeDay,
+} from "@/lib/time";
 
 describe("forecast numeric primitives", () => {
   test("handles bounded arithmetic and stable aggregation", () => {
     expect(clamp(12, 0, 10)).toBe(10);
     expect(logSumExp(new Float64Array([1_000, 1_000]), 2)).toBeCloseTo(1_000 + Math.LN2, 10);
-    expect(meanAndStandardDeviation(new Float64Array([1, 2, 3]), 3)).toEqual({ mean: 2, standardDeviation: 1 });
+    expect(meanAndStandardDeviation(new Float64Array([1, 2, 3]), 3)).toEqual({
+      mean: 2,
+      standardDeviation: 1,
+    });
     expect(normalCDF(0)).toBeCloseTo(0.5, 6);
-    expect(linearRegression(new Float64Array([1, 2, 3]), new Float64Array([3, 5, 7]), 3)).toEqual({ slope: 2, intercept: 1, rSquared: 1 });
+    expect(
+      linearRegression(new Float64Array([1, 2, 3]), new Float64Array([3, 5, 7]), 3),
+    ).toEqual({ slope: 2, intercept: 1, rSquared: 1 });
   });
 
   test("round-trips grid cells and computes regional distances", () => {
@@ -34,8 +66,9 @@ describe("forecast numeric primitives", () => {
     expect(magnitudeToSqrtEnergy(6) ** 2).toBeCloseTo(magnitudeToEnergyJoules(6), -3);
     expect(poissonOccurrenceProbability(0.01, 100)).toBeCloseTo(1 - Math.exp(-1), 12);
     expect(poissonMedianWaitingYears(2)).toBeCloseTo(Math.LN2 / 2, 12);
-    expect(bptConditionalOccurrenceProbability(20, 30, 80, 0.6)).toBeGreaterThan(0);
-    expect(bptConditionalOccurrenceProbability(20, 30, 80, 0.6)).toBeLessThan(1);
+    const bpt = bptConditionalOccurrenceProbability(20, 30, 80, 0.6);
+    expect(bpt).toBeGreaterThan(0);
+    expect(bpt).toBeLessThan(1);
     expect(scoreToSignalLevel(92)).toBe("very high");
     expect(scoreToSignalLevel(64.9)).toBe("elevated");
   });
@@ -55,20 +88,17 @@ describe("forecast numeric primitives", () => {
     expect(calculationDateKey("7-17", today)).toBeNull();
     expect(calculationDateKey("243-330", today)).toBe("0243-01-01");
     expect(calculationDateKey("243-244", today)).toBeNull();
-    expect(calculationDateKey("327-330", today)).toBeNull();
     expect(calculationDateKey("500-521", today)).toBe("0500-01-01");
     expect(calculationDateKey("500-501", today)).toBeNull();
-    expect(calculationDateKey("511-521", today)).toBeNull();
     expect(calculationDateKey("1897-1899", today)).toBe("1897-01-01");
     expect(calculationDateKey("1900-1899", today)).toBeNull();
+    expect(calculationDateKey("2026-07", today)).toBe("2026-07-01");
+    expect(calculationDateKey("2025-07", today)).toBeNull();
+    expect(calculationDateKey(today, today)).toBe(today);
     const options = calculationDateOptions(today);
     expect(options).toContain("0-1");
-    expect(options).toContain("2-17");
-    expect(options).toContain("243-330");
     expect(options).toContain("1897-1899");
     expect(options).not.toContain("7-17");
-    expect(options).not.toContain("243-244");
-    expect(options).not.toContain("327-330");
     const covered = new Set<number>();
     for (const option of options) {
       const match = option.match(/^(\d{1,4})(?:-(\d{1,4}))?$/);

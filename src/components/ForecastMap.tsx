@@ -1,125 +1,42 @@
 /**
- * @fileoverview Defines the forecast map dashboard UI module, separating typed rendering and browser interaction from unrelated server and model concerns.
+ * @fileoverview Client-only Leaflet map rendered through direct Leaflet APIs:
+ * theme-aware CARTO tiles, persistent view, forecast and recent-earthquake
+ * markers, DOM-built popups, and fly/fit behavior for map-selected events.
  */
 "use client";
 
-import { CircleMarker, MapContainer, Popup, TileLayer, Tooltip, useMap, ZoomControl } from "react-leaflet";
-import { useEffect, useRef } from "react";
-import { readStoredJson, writeStoredJson } from "@/lib/browser-storage";
-import type { ForecastPoint, RecentEarthquake, Theme } from "@/lib/types";
-import { copy, localeSettings, type Locale } from "@/lib/i18n";
+import L from "leaflet";
+import { useEffect, useRef, useState } from "react";
 import { formatDateTime } from "@/lib/format";
+import { copy, localeSettings, type Locale } from "@/lib/i18n";
+import { readStoredJson, writeStoredJson } from "@/lib/storage";
+import type { ForecastPoint, RecentEarthquake, Theme } from "@/lib/types";
 
 const TURKIYE_BOUNDS: [[number, number], [number, number]] = [[34, 24], [43, 46]];
 const MAP_VIEW_KEY = "map-view";
 const CARTO_API_KEY = "cb1_2a37_1_fb5b15a9e0d35ff717f00a83";
-interface MapView { lat: number; lng: number; zoom: number }
+const TILE_ATTRIBUTION =
+  '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>';
 
-/**
- * Validates map view for the forecast map dashboard UI module, including the validation and edge cases encoded by its typed contract.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
+interface MapView {
+  lat: number;
+  lng: number;
+  zoom: number;
+}
+
 function validMapView(value: unknown): value is MapView {
-  if (!value || typeof value !== "object") return false;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const view = value as Partial<MapView>;
   return Number.isFinite(view.lat) && Number.isFinite(view.lng) && Number.isFinite(view.zoom);
 }
 
-/**
- * Renders the persistent view React component as part of the forecast map dashboard UI module, using typed inputs and localized accessible output.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
-function PersistentView() {
-  const map = useMap();
-  useEffect(() => {
-    const saved = readStoredJson(MAP_VIEW_KEY, validMapView);
-    if (saved) map.setView([saved.lat, saved.lng], saved.zoom, { animate: false });
-    else {
-      map.fitBounds(TURKIYE_BOUNDS, { padding: [24, 24], animate: false });
-      map.setZoom(map.getZoom() + 0.5, { animate: false });
-      const center = map.getCenter();
-      map.setView([center.lat, center.lng - (TURKIYE_BOUNDS[1][1] - TURKIYE_BOUNDS[0][1]) * 0.1], map.getZoom(), { animate: false });
-    }
-    /**
-     * Captures the current Leaflet center and zoom and persists them through the exception-safe browser storage boundary.
-     *
-     * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
-     */
-    const save = () => {
-      const center = map.getCenter();
-      writeStoredJson(MAP_VIEW_KEY, { lat: center.lat, lng: center.lng, zoom: map.getZoom() });
-    };
-    map.on("moveend", save);
-    return () => { map.off("moveend", save); };
-  }, [map]);
-  return null;
-}
-
-/**
- * Performs the color operation for the forecast map dashboard UI module, centralizing the calculation, state transition, side effects, and fallback semantics used by callers.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
-function color(score: number): string {
+function forecastColor(score: number): string {
   if (score >= 92) return "#ff4d6d";
   if (score >= 80) return "#ff8c42";
   if (score >= 65) return "#ffd166";
   return "#4cc9a7";
 }
 
-/**
- * Renders the forecast marker React component as part of the forecast map dashboard UI module, using typed inputs and localized accessible output.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
-function ForecastMarker({ item, locale, showMagnitude }: { item: ForecastPoint; locale: Locale; showMagnitude: boolean }) {
-  const t = copy[locale];
-  const markerColor = color(item.relativeScore);
-  return (
-    <CircleMarker
-      center={[item.latitude, item.longitude]}
-      radius={Math.max(6, 15 - item.rank * 0.055)}
-      pathOptions={{ color: markerColor, fillColor: markerColor, fillOpacity: 0.68, weight: 1.5 }}
-    >
-      <Tooltip permanent direction="center" className="forecast-year-label" opacity={1}>{item.relativeScore.toFixed(0)}</Tooltip>
-      <Popup minWidth={260}>
-        <div className="popup">
-          <div className="popup-rank">{t.forecastRegion} #{item.rank}</div>
-          <strong>{showMagnitude && `M${item.threshold}+ `}{t.regionalSignal}</strong>
-          <div className="popup-score">{item.relativeScore.toFixed(1)} <span>{t.relativeScore}</span></div>
-          <dl>
-            <div><dt>{t.annualRate}</dt><dd>{item.indicators.totalRateAnnual.toFixed(4)} / {t.yearUnit}</dd></div>
-            <div><dt>{t.clustering}</dt><dd>{(item.indicators.clusteringRatio * 100).toFixed(2)}%</dd></div>
-            <div><dt>{t.bValue}</dt><dd>{item.indicators.bValue.toFixed(2)}</dd></div>
-            {item.indicators.recurrenceProbability30Years !== null && <div><dt>{t.recurrence30Year}</dt><dd>{(item.indicators.recurrenceProbability30Years * 100).toFixed(1)}%</dd></div>}
-          </dl>
-          <dl>
-            <div><dt>{t.center}</dt><dd>{item.latitude.toFixed(2)}, {item.longitude.toFixed(2)}</dd></div>
-            <div><dt>{t.radius}</dt><dd>~{item.radiusKm} km</dd></div>
-            <div><dt>{t.triggeredRate}</dt><dd>{item.indicators.triggeredRateAnnual.toFixed(4)}</dd></div>
-            <div><dt>{t.backgroundRate}</dt><dd>{item.indicators.backgroundRateAnnual.toFixed(4)}</dd></div>
-            <div><dt>{t.completeness}</dt><dd>{item.indicators.completenessMagnitude.toFixed(2)}</dd></div>
-            <div><dt>{t.nearby}</dt><dd>{item.indicators.nearbyEventCount.toFixed(2)}</dd></div>
-            {item.indicators.meanRecurrenceYears !== null && <div><dt>{t.meanRecurrence}</dt><dd>~{item.indicators.meanRecurrenceYears.toFixed(1)} {t.yearUnit}</dd></div>}
-            {item.indicators.yearsSinceLastLargeEvent !== null && <div><dt>{t.yearsSinceLargeEvent}</dt><dd>{item.indicators.yearsSinceLastLargeEvent.toFixed(1)} {t.yearUnit}</dd></div>}
-            {item.indicators.historicalLargeEventCount > 0 && <div><dt>{t.historicalLargeEvents}</dt><dd>{item.indicators.historicalLargeEventCount}</dd></div>}
-            {item.indicators.recurrenceProbability30Years !== null && <div><dt>{t.recurrenceConfidence}</dt><dd>{(item.indicators.recurrenceConfidence * 100).toFixed(0)}%</dd></div>}
-          </dl>
-          {item.indicators.recurrenceProbability30Years !== null && <p>{t.recurrenceEstimateDisclaimer}</p>}
-          <p>{t.scoreDisclaimer}</p>
-        </div>
-      </Popup>
-    </CircleMarker>
-  );
-}
-
-/**
- * Performs the earthquake color operation for the forecast map dashboard UI module, centralizing the calculation, state transition, side effects, and fallback semantics used by callers.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
 function earthquakeColor(magnitude: number): string {
   if (magnitude >= 7) return "#ff4d6d";
   if (magnitude >= 6) return "#ff8c42";
@@ -128,89 +45,290 @@ function earthquakeColor(magnitude: number): string {
   return "#4a9eff";
 }
 
-/**
- * Renders the recent marker React component as part of the forecast map dashboard UI module, using typed inputs and localized accessible output.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
-function RecentMarker({ event, locale }: { event: RecentEarthquake; locale: Locale }) {
-  const t = copy[locale];
-  const markerColor = earthquakeColor(event.magnitude);
+/** Appends one definition-list row built with safe text nodes. */
+function appendRow(list: HTMLElement, term: string, value: string): void {
+  const row = document.createElement("div");
+  const dt = document.createElement("dt");
+  const dd = document.createElement("dd");
+  dt.textContent = term;
+  dd.textContent = value;
+  row.append(dt, dd);
+  list.append(row);
+}
+
+function buildForecastPopup(
+  item: ForecastPoint,
+  showMagnitude: boolean,
+  labels: (typeof copy)[Locale],
+): HTMLElement {
+  const popup = document.createElement("div");
+  popup.className = "popup";
+
+  const rank = document.createElement("div");
+  rank.className = "popup-rank";
+  rank.textContent = `${labels.forecastRegion} #${item.rank}`;
+  const heading = document.createElement("strong");
+  heading.textContent = `${showMagnitude ? `M${item.threshold}+ ` : ""}${labels.regionalSignal}`;
+  const score = document.createElement("div");
+  score.className = "popup-score";
+  score.append(document.createTextNode(`${item.relativeScore.toFixed(1)} `));
+  const scoreUnit = document.createElement("span");
+  scoreUnit.textContent = labels.relativeScore;
+  score.append(scoreUnit);
+  popup.append(rank, heading, score);
+
+  const firstList = document.createElement("dl");
+  appendRow(firstList, labels.annualRate, `${item.indicators.totalRateAnnual.toFixed(4)} / ${labels.yearUnit}`);
+  appendRow(firstList, labels.clustering, `${(item.indicators.clusteringRatio * 100).toFixed(2)}%`);
+  appendRow(firstList, labels.bValue, item.indicators.bValue.toFixed(2));
+  if (item.indicators.recurrenceProbability30Years !== null) {
+    appendRow(
+      firstList,
+      labels.recurrence30Year,
+      `${(item.indicators.recurrenceProbability30Years * 100).toFixed(1)}%`,
+    );
+  }
+  popup.append(firstList);
+
+  const secondList = document.createElement("dl");
+  appendRow(secondList, labels.center, `${item.latitude.toFixed(2)}, ${item.longitude.toFixed(2)}`);
+  appendRow(secondList, labels.radius, `~${item.radiusKm} km`);
+  appendRow(secondList, labels.triggeredRate, item.indicators.triggeredRateAnnual.toFixed(4));
+  appendRow(secondList, labels.backgroundRate, item.indicators.backgroundRateAnnual.toFixed(4));
+  appendRow(secondList, labels.completeness, item.indicators.completenessMagnitude.toFixed(2));
+  appendRow(secondList, labels.nearby, item.indicators.nearbyEventCount.toFixed(2));
+  if (item.indicators.meanRecurrenceYears !== null) {
+    appendRow(
+      secondList,
+      labels.meanRecurrence,
+      `~${item.indicators.meanRecurrenceYears.toFixed(1)} ${labels.yearUnit}`,
+    );
+  }
+  if (item.indicators.yearsSinceLastLargeEvent !== null) {
+    appendRow(
+      secondList,
+      labels.yearsSinceLargeEvent,
+      `${item.indicators.yearsSinceLastLargeEvent.toFixed(1)} ${labels.yearUnit}`,
+    );
+  }
+  if (item.indicators.historicalLargeEventCount > 0) {
+    appendRow(
+      secondList,
+      labels.historicalLargeEvents,
+      String(item.indicators.historicalLargeEventCount),
+    );
+  }
+  if (item.indicators.recurrenceProbability30Years !== null) {
+    appendRow(
+      secondList,
+      labels.recurrenceConfidence,
+      `${(item.indicators.recurrenceConfidence * 100).toFixed(0)}%`,
+    );
+  }
+  popup.append(secondList);
+
+  if (item.indicators.recurrenceProbability30Years !== null) {
+    const note = document.createElement("p");
+    note.textContent = labels.recurrenceEstimateDisclaimer;
+    popup.append(note);
+  }
+  const disclaimer = document.createElement("p");
+  disclaimer.textContent = labels.scoreDisclaimer;
+  popup.append(disclaimer);
+  return popup;
+}
+
+function buildRecentPopup(
+  event: RecentEarthquake,
+  locale: Locale,
+  labels: (typeof copy)[Locale],
+): HTMLElement {
   const year = new Date(event.occurredAtUtc).getFullYear();
-  return (
-    <CircleMarker
-      center={[event.latitude, event.longitude]}
-      radius={Math.max(11, Math.min(17, 10 + event.magnitude))}
-      pathOptions={{ color: markerColor, fillColor: markerColor, fillOpacity: 0.76, weight: 2 }}
-    >
-      <Tooltip permanent direction="center" className="recent-marker-label" opacity={1}>{year}</Tooltip>
-      <Popup minWidth={260}>
-        <div className="popup recent-popup">
-          <div className="popup-rank">{year} {t.earthquake}</div>
-          <strong>{event.location}</strong>
-          <div className="popup-score" style={{ color: markerColor }}>M{event.magnitude.toFixed(1)} <span>{t.magnitude}</span></div>
-          <dl>
-            <div><dt>{t.occurredAt}</dt><dd>{formatDateTime(event.occurredAtUtc, locale)}</dd></div>
-            <div><dt>{t.depth}</dt><dd>{event.depthKm === null ? "—" : `${event.depthKm.toFixed(1)} km`}</dd></div>
-            <div><dt>{t.eventSource}</dt><dd>{event.source.toLocaleUpperCase(localeSettings[locale].numberLocale)}</dd></div>
-            <div><dt>{t.coordinates}</dt><dd>{event.latitude.toFixed(4)}, {event.longitude.toFixed(4)}</dd></div>
-          </dl>
-        </div>
-      </Popup>
-    </CircleMarker>
+  const markerColor = earthquakeColor(event.magnitude);
+  const popup = document.createElement("div");
+  popup.className = "popup recent-popup";
+
+  const rank = document.createElement("div");
+  rank.className = "popup-rank";
+  rank.textContent = `${year} ${labels.earthquake}`;
+  const heading = document.createElement("strong");
+  heading.textContent = event.location;
+  const score = document.createElement("div");
+  score.className = "popup-score";
+  score.style.color = markerColor;
+  score.append(document.createTextNode(`M${event.magnitude.toFixed(1)} `));
+  const scoreUnit = document.createElement("span");
+  scoreUnit.textContent = labels.magnitude;
+  score.append(scoreUnit);
+  popup.append(rank, heading, score);
+
+  const list = document.createElement("dl");
+  appendRow(list, labels.occurredAt, formatDateTime(event.occurredAtUtc, locale));
+  appendRow(list, labels.depth, event.depthKm === null ? "—" : `${event.depthKm.toFixed(1)} km`);
+  appendRow(
+    list,
+    labels.eventSource,
+    event.source.toLocaleUpperCase(localeSettings[locale].numberLocale),
   );
+  appendRow(
+    list,
+    labels.coordinates,
+    `${event.latitude.toFixed(4)}, ${event.longitude.toFixed(4)}`,
+  );
+  popup.append(list);
+  return popup;
 }
 
-/**
- * Renders the selected earthquake view React component as part of the forecast map dashboard UI module, using typed inputs and localized accessible output.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
-function SelectedEarthquakeView({ events }: { events: RecentEarthquake[] }) {
-  const map = useMap();
-  const previousIds = useRef<Set<string>>(new Set());
+export default function ForecastMap({
+  forecasts,
+  locale,
+  theme,
+  selectedLocations = [],
+  showMagnitude = true,
+}: {
+  forecasts: ForecastPoint[];
+  locale: Locale;
+  theme: Theme;
+  selectedLocations?: RecentEarthquake[];
+  showMagnitude?: boolean;
+}) {
+  const labels = copy[locale];
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [map, setMap] = useState<L.Map | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
+  const forecastLayerRef = useRef<L.LayerGroup | null>(null);
+  const recentLayerRef = useRef<L.LayerGroup | null>(null);
+  const previousSelectedIdsRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
-    const added = events.filter((event) => !previousIds.current.has(event.id));
-    previousIds.current = new Set(events.map((event) => event.id));
-    if (added.length === 1) {
-      map.flyTo([added[0].latitude, added[0].longitude], Math.max(map.getZoom(), 8), { duration: 0.8 });
-    } else if (added.length > 1) {
-      map.fitBounds(events.map((event) => [event.latitude, event.longitude] as [number, number]), { padding: [40, 40], maxZoom: 8 });
-    }
-  }, [events, map]);
-  return null;
-}
+    const container = containerRef.current;
+    if (!container) return;
 
-/**
- * Renders the forecast map React component as part of the forecast map dashboard UI module, using typed inputs and localized accessible output.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
-export default function ForecastMap({ forecasts, locale, theme, selectedLocations = [], showMagnitude = true }: { forecasts: ForecastPoint[]; locale: Locale; theme: Theme; selectedLocations?: RecentEarthquake[]; showMagnitude?: boolean }) {
-  const t = copy[locale];
+    const instance = L.map(container, {
+      minZoom: 4,
+      maxZoom: 11,
+      zoomSnap: 0.5,
+      zoomDelta: 0.5,
+      zoomControl: false,
+    });
+    L.control.zoom({ position: "bottomright" }).addTo(instance);
+
+    const saved = readStoredJson(MAP_VIEW_KEY, validMapView);
+    if (saved) {
+      instance.setView([saved.lat, saved.lng], saved.zoom, { animate: false });
+    } else {
+      instance.fitBounds(TURKIYE_BOUNDS, { padding: [24, 24], animate: false });
+      instance.setZoom(instance.getZoom() + 0.5, { animate: false });
+      const center = instance.getCenter();
+      instance.setView(
+        [center.lat, center.lng - (TURKIYE_BOUNDS[1][1] - TURKIYE_BOUNDS[0][1]) * 0.1],
+        instance.getZoom(),
+        { animate: false },
+      );
+    }
+
+    const save = () => {
+      const center = instance.getCenter();
+      writeStoredJson(MAP_VIEW_KEY, { lat: center.lat, lng: center.lng, zoom: instance.getZoom() });
+    };
+    instance.on("moveend", save);
+
+    forecastLayerRef.current = L.layerGroup().addTo(instance);
+    recentLayerRef.current = L.layerGroup().addTo(instance);
+    setMap(instance);
+
+    return () => {
+      instance.off("moveend", save);
+      instance.remove();
+      forecastLayerRef.current = null;
+      recentLayerRef.current = null;
+      tileLayerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!map) return;
+    tileLayerRef.current?.remove();
+    const layer = L.tileLayer(
+      `https://{s}.basemaps.cartocdn.com/${theme === "dark" ? "dark_all" : "light_all"}/{z}/{x}/{y}{r}.png?api_key=${CARTO_API_KEY}&key=${CARTO_API_KEY}`,
+      { attribution: TILE_ATTRIBUTION },
+    ).addTo(map);
+    tileLayerRef.current = layer;
+    return () => {
+      layer.remove();
+      if (tileLayerRef.current === layer) tileLayerRef.current = null;
+    };
+  }, [map, theme]);
+
+  useEffect(() => {
+    const layer = forecastLayerRef.current;
+    if (!map || !layer) return;
+    layer.clearLayers();
+    for (const item of forecasts) {
+      const markerColor = forecastColor(item.relativeScore);
+      const marker = L.circleMarker([item.latitude, item.longitude], {
+        radius: Math.max(6, 15 - item.rank * 0.055),
+        color: markerColor,
+        fillColor: markerColor,
+        fillOpacity: 0.68,
+        weight: 1.5,
+      });
+      marker.bindTooltip(item.relativeScore.toFixed(0), {
+        permanent: true,
+        direction: "center",
+        className: "forecast-year-label",
+        opacity: 1,
+      });
+      marker.bindPopup(buildForecastPopup(item, showMagnitude, labels), { minWidth: 260 });
+      marker.addTo(layer);
+    }
+  }, [forecasts, labels, locale, map, showMagnitude]);
+
+  useEffect(() => {
+    const layer = recentLayerRef.current;
+    if (!map || !layer) return;
+    layer.clearLayers();
+    for (const event of selectedLocations) {
+      const markerColor = earthquakeColor(event.magnitude);
+      const year = new Date(event.occurredAtUtc).getFullYear();
+      const marker = L.circleMarker([event.latitude, event.longitude], {
+        radius: Math.max(11, Math.min(17, 10 + event.magnitude)),
+        color: markerColor,
+        fillColor: markerColor,
+        fillOpacity: 0.76,
+        weight: 2,
+      });
+      marker.bindTooltip(String(year), {
+        permanent: true,
+        direction: "center",
+        className: "recent-marker-label",
+        opacity: 1,
+      });
+      marker.bindPopup(buildRecentPopup(event, locale, labels), { minWidth: 260 });
+      marker.addTo(layer);
+    }
+  }, [labels, locale, map, selectedLocations]);
+
+  useEffect(() => {
+    if (!map) return;
+    const previousIds = previousSelectedIdsRef.current;
+    const added = selectedLocations.filter((event) => !previousIds.has(event.id));
+    previousSelectedIdsRef.current = new Set(selectedLocations.map((event) => event.id));
+    if (added.length === 1) {
+      map.flyTo([added[0].latitude, added[0].longitude], Math.max(map.getZoom(), 8), {
+        duration: 0.8,
+      });
+    } else if (added.length > 1) {
+      map.fitBounds(
+        selectedLocations.map((event) => [event.latitude, event.longitude] as [number, number]),
+        { padding: [40, 40], maxZoom: 8 },
+      );
+    }
+  }, [map, selectedLocations]);
+
   return (
-    <div className="map-shell" role="region" aria-label={t.mapRegion}>
-      {/* SVG limits pointer targeting to painted marker paths; a translated canvas can capture input outside its visible map area. */}
-      <MapContainer key="svg-renderer" bounds={TURKIYE_BOUNDS} boundsOptions={{ padding: [24, 24] }} minZoom={4} maxZoom={11} zoomSnap={0.5} zoomDelta={0.5} zoomControl={false} className="map">
-        <PersistentView />
-        <ZoomControl position="bottomright" />
-        <SelectedEarthquakeView events={selectedLocations} />
-        {theme === "dark" ? (
-          <TileLayer
-            key="dark-map"
-            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
-            url={`https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png?api_key=${CARTO_API_KEY}&key=${CARTO_API_KEY}`}
-          />
-        ) : (
-          <TileLayer
-            key="light-map"
-            attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
-            url={`https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png?api_key=${CARTO_API_KEY}&key=${CARTO_API_KEY}`}
-          />
-        )}
-        {forecasts.map((item) => <ForecastMarker key={`${item.threshold}-${item.rank}`} item={item} locale={locale} showMagnitude={showMagnitude} />)}
-        {selectedLocations.map((event) => <RecentMarker key={event.id} event={event} locale={locale} />)}
-      </MapContainer>
+    <div className="map-shell" role="region" aria-label={labels.mapRegion}>
+      <div ref={containerRef} className="map" />
     </div>
   );
 }

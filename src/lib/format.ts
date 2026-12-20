@@ -1,17 +1,18 @@
 /**
- * @fileoverview Defines the format application service module and makes its contracts, integration responsibilities, side effects, and fallback behavior explicit to maintainers.
+ * @fileoverview Locale-aware date/time and duration formatting helpers used by the
+ * dashboard cards, map popups, and recent-earthquake list.
  */
 import { copy, localeSettings, type Locale } from "./i18n";
 import { DAYS_PER_YEAR } from "./time";
 
 const DAYS_PER_MONTH = 30.4369;
 
-/**
- * Formats date time for the format application service module, including the validation and edge cases encoded by its typed contract.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
-export function formatDateTime(value: string | undefined, locale: Locale, withSeconds = false): string {
+/** Formats an ISO timestamp in the selected locale (UTC-agnostic browser local display). */
+export function formatDateTime(
+  value: string | undefined,
+  locale: Locale,
+  withSeconds = false,
+): string {
   if (!value) return "—";
   return new Intl.DateTimeFormat(localeSettings[locale].dateLocale, {
     day: "2-digit",
@@ -24,11 +25,7 @@ export function formatDateTime(value: string | undefined, locale: Locale, withSe
   }).format(new Date(value));
 }
 
-/**
- * Formats duration for the format application service module, including the validation and edge cases encoded by its typed contract.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
+/** Formats an age in days as years, months, or days in the selected locale. */
 export function formatDuration(days: number, locale: Locale): string {
   if (days >= 730) return `${(days / DAYS_PER_YEAR).toFixed(1)} ${copy[locale].years}`;
   if (days >= 60) return `${(days / DAYS_PER_MONTH).toFixed(1)} ${copy[locale].months}`;

@@ -1,67 +1,77 @@
 /**
- * @fileoverview Defines the forecast service.test Vitest specification, documenting expected success, failure, edge-case, and regression behavior without modifying immutable catalogue data.
+ * @fileoverview Forecast service tests: single matrix build, stale-while-refresh,
+ * cutoff/historical snapshots, memory reuse, metadata filtering, and validation.
  */
 import { describe, expect, test, vi } from "vitest";
 import { createForecastService } from "@/lib/forecast-service";
 import { FORECAST_MODEL, type ForecastBundle } from "@/lib/forecast-bundle";
 import type { ForecastBundleStore } from "@/lib/forecast-cache";
-import { FORECAST_METHODS, MAGNITUDE_THRESHOLDS, RECENT_THRESHOLDS, SIGNAL_COUNTS, type CatalogEarthquake, type ForecastMatrix, type RecentEarthquake, type RecentThreshold } from "@/lib/types";
-import type { CatalogResult } from "@/lib/catalog-service";
+import type { CatalogResult } from "@/lib/catalog/service";
 import type { calculateForecastMatrix } from "@/lib/forecast";
+import {
+  FORECAST_METHODS,
+  MAGNITUDE_THRESHOLDS,
+  RECENT_THRESHOLDS,
+  SIGNAL_COUNTS,
+  type CatalogEarthquake,
+  type ForecastMatrix,
+  type RecentEarthquake,
+  type RecentThreshold,
+} from "@/lib/types";
 
 const currentDate = new Date("2026-07-14T10:30:00.000Z");
+const currentNow = () => currentDate;
 
-/**
- * Returns the fixed UTC instant shared by service tests so cache-day decisions never depend on the machine clock.
- *
- * The same Date instance is treated as immutable by the service and keeps every assertion deterministic.
- */
-function currentNow(): Date { return currentDate; }
+async function getFixtureCatalog(): Promise<CatalogResult> {
+  return catalog();
+}
 
-/**
- * Resolves the deterministic catalogue fixture through the asynchronous service dependency contract.
- *
- * Naming the dependency allows tests to wrap it in a spy without duplicating inline promise callbacks.
- */
-async function getFixtureCatalog(): Promise<CatalogResult> { return catalog(); }
-
-/**
- * Builds a complete structurally valid forecast matrix for orchestration tests without invoking the numerical engine.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
 function matrix(): ForecastMatrix {
-  return Object.fromEntries(FORECAST_METHODS.map((method) => [method, Object.fromEntries(MAGNITUDE_THRESHOLDS.map((threshold) => [threshold, Object.fromEntries(SIGNAL_COUNTS.map((count) => [count, []]))]))])) as unknown as ForecastMatrix;
+  return Object.fromEntries(
+    FORECAST_METHODS.map((method) => [
+      method,
+      Object.fromEntries(
+        MAGNITUDE_THRESHOLDS.map((threshold) => [
+          threshold,
+          Object.fromEntries(SIGNAL_COUNTS.map((count) => [count, []])),
+        ]),
+      ),
+    ]),
+  ) as unknown as ForecastMatrix;
 }
 
-/**
- * Builds empty recent-earthquake arrays for every supported magnitude threshold.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
 function recent(): Record<RecentThreshold, RecentEarthquake[]> {
-  return Object.fromEntries(RECENT_THRESHOLDS.map((threshold) => [threshold, []])) as unknown as Record<RecentThreshold, RecentEarthquake[]>;
+  return Object.fromEntries(
+    RECENT_THRESHOLDS.map((threshold) => [threshold, []]),
+  ) as unknown as Record<RecentThreshold, RecentEarthquake[]>;
 }
 
-/**
- * Builds a deterministic catalogue result and metadata set for forecast-service orchestration tests.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
 function catalog(): CatalogResult {
   return {
-    events: [{ id: 1, eventId: "one", occurredAt: "2026-07-14 09:00:00", latitude: 39, longitude: 35, magnitude: 4, sourceCount: 1, magnitudeSpread: null, isPrimary: true }],
+    events: [
+      {
+        id: 1,
+        eventId: "one",
+        occurredAt: "2026-07-14 09:00:00",
+        latitude: 39,
+        longitude: 35,
+        magnitude: 4,
+        sourceCount: 1,
+        magnitudeSpread: null,
+        isPrimary: true,
+      },
+    ],
     recentEarthquakes: recent(),
-    metadata: { checkedDayTrt: "2026-07-14", dataUpdatedAtUtc: currentDate.toISOString(), providerStatus: "current", providerMessage: "current" },
+    metadata: {
+      checkedDayTrt: "2026-07-14",
+      dataUpdatedAtUtc: currentDate.toISOString(),
+      providerStatus: "current",
+      providerMessage: "current",
+    },
     source: "bundle",
   };
 }
 
-/**
- * Performs the stale bundle operation for the forecast service.test Vitest specification, centralizing the calculation, state transition, side effects, and fallback semantics used by callers.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
 function staleBundle(): ForecastBundle {
   return {
     model: FORECAST_MODEL,
@@ -80,18 +90,26 @@ function staleBundle(): ForecastBundle {
   };
 }
 
-/**
- * Performs the in memory store operation for the forecast service.test Vitest specification, centralizing the calculation, state transition, side effects, and fallback semantics used by callers.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
-function inMemoryStore(stale: ForecastBundle | null = null): ForecastBundleStore & { current: ForecastBundle | null } {
+function inMemoryStore(
+  stale: ForecastBundle | null = null,
+): ForecastBundleStore & { current: ForecastBundle | null } {
   const store = {
     current: null as ForecastBundle | null,
-    read: vi.fn(async (dayTrt: string) => store.current?.dayTrt === dayTrt ? { bundle: store.current, cache: "tmp" as const } : null),
-    findLatest: vi.fn(async () => stale ? { bundle: stale, cache: "tmp" as const } : null),
-    runExclusive: vi.fn(async (_dayTrt: string, task: () => Promise<ForecastBundle>) => task()),
-    write: vi.fn(async (bundle: ForecastBundle) => { store.current = bundle; return bundle; }),
+    read: vi.fn(async (dayTrt: string) =>
+      store.current?.dayTrt === dayTrt
+        ? { bundle: store.current, cache: "tmp" as const }
+        : null,
+    ),
+    findLatest: vi.fn(async () =>
+      stale ? { bundle: stale, cache: "tmp" as const } : null,
+    ),
+    runExclusive: vi.fn(async (_dayTrt: string, task: () => Promise<ForecastBundle>) =>
+      task(),
+    ),
+    write: vi.fn(async (bundle: ForecastBundle) => {
+      store.current = bundle;
+      return bundle;
+    }),
   };
   return store;
 }
@@ -107,7 +125,9 @@ describe("forecast service", () => {
       store,
       calculateMatrix: calculate,
       now: currentNow,
-      defer: (task) => { deferred.push(task); },
+      defer: (task) => {
+        deferred.push(task);
+      },
     });
     const first = await service.getForecast();
     const second = await service.getForecast();
@@ -126,18 +146,10 @@ describe("forecast service", () => {
       catalog: { getCatalog: getFixtureCatalog },
       store,
       calculateMatrix: calculate,
-      /**
-       * Performs the now operation for the forecast service.test Vitest specification, centralizing the calculation, state transition, side effects, and fallback semantics used by callers.
-       *
-       * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
-       */
       now: currentNow,
-      /**
-       * Performs the defer operation for the forecast service.test Vitest specification, centralizing the calculation, state transition, side effects, and fallback semantics used by callers.
-       *
-       * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
-       */
-      defer: (task) => { deferred.push(task); },
+      defer: (task) => {
+        deferred.push(task);
+      },
     });
     const stale = await service.getForecast();
     expect(stale.metadata.forecastStatus).toBe("refreshing");
@@ -156,7 +168,11 @@ describe("forecast service", () => {
   });
 
   test("does not serve a historical snapshot as the current day", async () => {
-    const snapshot: ForecastBundle = { ...staleBundle(), dayTrt: "2026-07-01", cutoffSeconds: Math.floor(Date.parse("2026-07-01T00:00:00.000Z") / 1_000) };
+    const snapshot: ForecastBundle = {
+      ...staleBundle(),
+      dayTrt: "2026-07-01",
+      cutoffSeconds: Math.floor(Date.parse("2026-07-01T00:00:00.000Z") / 1_000),
+    };
     const store = inMemoryStore(snapshot);
     store.current = snapshot;
     const calculate = vi.fn(() => matrix()) as unknown as typeof calculateForecastMatrix;
@@ -166,7 +182,9 @@ describe("forecast service", () => {
       store,
       calculateMatrix: calculate,
       now: currentNow,
-      defer: (task) => { deferred.push(task); },
+      defer: (task) => {
+        deferred.push(task);
+      },
     }).getForecast();
     expect(response.metadata.forecastDayTrt).toBe("2026-07-14");
     expect(response.metadata.forecastStatus).toBe("ready");
@@ -187,56 +205,82 @@ describe("forecast service", () => {
     expect(response.metadata.forecastDayTrt).toBe("2026-07-01");
     expect(response.metadata.cache).toBe("memory");
     expect(calculate).toHaveBeenCalledTimes(1);
-    expect(store.current?.cutoffSeconds).toBe(Math.floor(Date.parse("2026-07-01T00:00:00.000Z") / 1_000));
+    expect(store.current?.cutoffSeconds).toBe(
+      Math.floor(Date.parse("2026-07-01T00:00:00.000Z") / 1_000),
+    );
   });
 
   test("returns a current stored bundle without recalculation", async () => {
     const store = inMemoryStore();
     store.current = { ...staleBundle(), dayTrt: "2026-07-14" };
     const calculate = vi.fn(() => matrix()) as unknown as typeof calculateForecastMatrix;
-    const response = await createForecastService({ store, calculateMatrix: calculate, now: currentNow }).getForecast();
+    const response = await createForecastService({
+      store,
+      calculateMatrix: calculate,
+      now: currentNow,
+    }).getForecast();
     expect(response.metadata.cache).toBe("tmp");
     expect(calculate).not.toHaveBeenCalled();
   });
 
   test("returns a historical year snapshot using only pre-year events and the last included event reference", async () => {
     const store = inMemoryStore();
-    const catalogWithHistory = async (): Promise<CatalogResult> => ({
-      ...catalog(),
-      events: [
-        { id: 3, eventId: "three", occurredAt: "2026-07-14 08:00:00", latitude: 39, longitude: 35, magnitude: 4, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
-        { id: 2, eventId: "two", occurredAt: "2000-05-01 12:00:00", latitude: 39, longitude: 35, magnitude: 4, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
-        { id: 1, eventId: "one", occurredAt: "1999-11-20 03:00:00", latitude: 39, longitude: 35, magnitude: 4, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
-      ],
-    });
+    async function catalogWithHistory(): Promise<CatalogResult> {
+      return {
+        ...catalog(),
+        events: [
+          { id: 3, eventId: "three", occurredAt: "2026-07-14 08:00:00", latitude: 39, longitude: 35, magnitude: 4, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
+          { id: 2, eventId: "two", occurredAt: "2000-05-01 12:00:00", latitude: 39, longitude: 35, magnitude: 4, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
+          { id: 1, eventId: "one", occurredAt: "1999-11-20 03:00:00", latitude: 39, longitude: 35, magnitude: 4, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
+        ],
+      };
+    }
     const calculate = vi.fn(() => matrix()) as unknown as typeof calculateForecastMatrix;
-    const service = createForecastService({ catalog: { getCatalog: catalogWithHistory }, store, calculateMatrix: calculate, now: currentNow });
+    const service = createForecastService({
+      catalog: { getCatalog: catalogWithHistory },
+      store,
+      calculateMatrix: calculate,
+      now: currentNow,
+    });
     const response = await service.getForecast("2000");
     expect(response.metadata.forecastDayTrt).toBe("2000-01-01");
     expect(response.metadata.forecastStatus).toBe("ready");
     expect(response.metadata.eventCount).toBe(1);
     expect(calculate).toHaveBeenCalledTimes(1);
-    const [events, options] = vi.mocked(calculate).mock.calls[0] as [CatalogEarthquake[], { referenceTimestamp: number }];
+    const [events, options] = vi.mocked(calculate).mock.calls[0] as [
+      CatalogEarthquake[],
+      { referenceTimestamp: number },
+    ];
     expect(events.map((event) => event.eventId)).toEqual(["one"]);
     expect(options.referenceTimestamp).toBe(Date.parse("1999-11-20T03:00:00.000Z") / 1_000);
   });
 
-  test("returns a quake-window year snapshot cutting at the correct pre-1900 boundary", async () => {
+  test("returns a pre-1900 boundary snapshot", async () => {
     const store = inMemoryStore();
-    const catalogWithHistory = async (): Promise<CatalogResult> => ({
-      ...catalog(),
-      events: [
-        { id: 3, eventId: "modern", occurredAt: "2000-05-01 12:00:00", latitude: 39, longitude: 35, magnitude: 4, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
-        { id: 2, eventId: "before", occurredAt: "0017-06-01 12:00:00", latitude: 39, longitude: 35, magnitude: 4, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
-        { id: 1, eventId: "after", occurredAt: "0018-02-01 12:00:00", latitude: 39, longitude: 35, magnitude: 4, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
-      ],
-    });
+    async function catalogWithHistory(): Promise<CatalogResult> {
+      return {
+        ...catalog(),
+        events: [
+          { id: 3, eventId: "modern", occurredAt: "2000-05-01 12:00:00", latitude: 39, longitude: 35, magnitude: 4, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
+          { id: 2, eventId: "before", occurredAt: "0017-06-01 12:00:00", latitude: 39, longitude: 35, magnitude: 4, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
+          { id: 1, eventId: "after", occurredAt: "0018-02-01 12:00:00", latitude: 39, longitude: 35, magnitude: 4, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
+        ],
+      };
+    }
     const calculate = vi.fn(() => matrix()) as unknown as typeof calculateForecastMatrix;
-    const service = createForecastService({ catalog: { getCatalog: catalogWithHistory }, store, calculateMatrix: calculate, now: currentNow });
+    const service = createForecastService({
+      catalog: { getCatalog: catalogWithHistory },
+      store,
+      calculateMatrix: calculate,
+      now: currentNow,
+    });
     const response = await service.getForecast("18");
     expect(response.metadata.forecastDayTrt).toBe("0018-01-01");
     expect(response.metadata.eventCount).toBe(1);
-    const [events, options] = vi.mocked(calculate).mock.calls[0] as [CatalogEarthquake[], { referenceTimestamp: number }];
+    const [events, options] = vi.mocked(calculate).mock.calls[0] as [
+      CatalogEarthquake[],
+      { referenceTimestamp: number },
+    ];
     expect(events.map((event) => event.eventId)).toEqual(["before"]);
     expect(options.referenceTimestamp).toBe(Date.parse("0017-06-01T12:00:00.000Z") / 1_000);
   });
@@ -252,17 +296,24 @@ describe("forecast service", () => {
       7: [],
       8: [],
     };
-    const catalogWithHistory = async (): Promise<CatalogResult> => ({
-      events: [
-        { id: 2, eventId: "two", occurredAt: "2026-07-14 08:00:00", latitude: 39, longitude: 35, magnitude: 5.4, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
-        { id: 1, eventId: "one", occurredAt: "1998-06-01 12:00:00", latitude: 39, longitude: 35, magnitude: 5.2, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
-      ],
-      recentEarthquakes: recentEarthquakes as Record<RecentThreshold, RecentEarthquake[]>,
-      metadata: catalog().metadata,
-      source: "bundle",
-    });
+    async function catalogWithHistory(): Promise<CatalogResult> {
+      return {
+        events: [
+          { id: 2, eventId: "two", occurredAt: "2026-07-14 08:00:00", latitude: 39, longitude: 35, magnitude: 5.4, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
+          { id: 1, eventId: "one", occurredAt: "1998-06-01 12:00:00", latitude: 39, longitude: 35, magnitude: 5.2, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
+        ],
+        recentEarthquakes: recentEarthquakes as Record<RecentThreshold, RecentEarthquake[]>,
+        metadata: catalog().metadata,
+        source: "bundle",
+      };
+    }
     const calculate = vi.fn(() => matrix()) as unknown as typeof calculateForecastMatrix;
-    const service = createForecastService({ catalog: { getCatalog: catalogWithHistory }, store, calculateMatrix: calculate, now: currentNow });
+    const service = createForecastService({
+      catalog: { getCatalog: catalogWithHistory },
+      store,
+      calculateMatrix: calculate,
+      now: currentNow,
+    });
     const response = await service.getForecast("2000");
     expect(response.recentEarthquakes[5].map((event) => event.id)).toEqual(["one"]);
     expect(response.metadata.newestEventAtUtc).toBe("1998-06-01T12:00:00.000Z");
@@ -276,7 +327,12 @@ describe("forecast service", () => {
   ])("normalizes %s to its padded bundle key", async (_label, date, key) => {
     const store = inMemoryStore();
     const calculate = vi.fn(() => matrix()) as unknown as typeof calculateForecastMatrix;
-    const service = createForecastService({ catalog: { getCatalog: getFixtureCatalog }, store, calculateMatrix: calculate, now: currentNow });
+    const service = createForecastService({
+      catalog: { getCatalog: getFixtureCatalog },
+      store,
+      calculateMatrix: calculate,
+      now: currentNow,
+    });
     const response = await service.getForecast(date);
     expect(response.metadata.forecastDayTrt).toBe(key);
     expect(response.metadata.forecastStatus).toBe("ready");
@@ -285,20 +341,30 @@ describe("forecast service", () => {
 
   test("returns a current-year month snapshot cutting at the first day of the month", async () => {
     const store = inMemoryStore();
-    const catalogWithHistory = async (): Promise<CatalogResult> => ({
-      ...catalog(),
-      events: [
-        { id: 2, eventId: "two", occurredAt: "2026-07-14 08:00:00", latitude: 39, longitude: 35, magnitude: 4, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
-        { id: 1, eventId: "one", occurredAt: "2026-06-30 23:00:00", latitude: 39, longitude: 35, magnitude: 4, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
-      ],
-    });
+    async function catalogWithHistory(): Promise<CatalogResult> {
+      return {
+        ...catalog(),
+        events: [
+          { id: 2, eventId: "two", occurredAt: "2026-07-14 08:00:00", latitude: 39, longitude: 35, magnitude: 4, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
+          { id: 1, eventId: "one", occurredAt: "2026-06-30 23:00:00", latitude: 39, longitude: 35, magnitude: 4, sourceCount: 1, magnitudeSpread: null, isPrimary: true },
+        ],
+      };
+    }
     const calculate = vi.fn(() => matrix()) as unknown as typeof calculateForecastMatrix;
-    const service = createForecastService({ catalog: { getCatalog: catalogWithHistory }, store, calculateMatrix: calculate, now: currentNow });
+    const service = createForecastService({
+      catalog: { getCatalog: catalogWithHistory },
+      store,
+      calculateMatrix: calculate,
+      now: currentNow,
+    });
     const response = await service.getForecast("2026-07");
     expect(response.metadata.forecastDayTrt).toBe("2026-07-01");
     expect(response.metadata.forecastStatus).toBe("ready");
     expect(response.metadata.eventCount).toBe(1);
-    const [events, options] = vi.mocked(calculate).mock.calls[0] as [CatalogEarthquake[], { referenceTimestamp: number }];
+    const [events, options] = vi.mocked(calculate).mock.calls[0] as [
+      CatalogEarthquake[],
+      { referenceTimestamp: number },
+    ];
     expect(events.map((event) => event.eventId)).toEqual(["one"]);
     expect(options.referenceTimestamp).toBe(Date.parse("2026-06-30T23:00:00.000Z") / 1_000);
   });
@@ -306,11 +372,19 @@ describe("forecast service", () => {
   test("treats the current calendar date as the latest snapshot", async () => {
     const store = inMemoryStore();
     const calculate = vi.fn(() => matrix()) as unknown as typeof calculateForecastMatrix;
-    const service = createForecastService({ catalog: { getCatalog: getFixtureCatalog }, store, calculateMatrix: calculate, now: currentNow });
+    const service = createForecastService({
+      catalog: { getCatalog: getFixtureCatalog },
+      store,
+      calculateMatrix: calculate,
+      now: currentNow,
+    });
     const response = await service.getForecast("2026-07-14");
     expect(response.metadata.forecastDayTrt).toBe("2026-07-14");
     expect(response.metadata.forecastStatus).toBe("ready");
-    const [events, options] = vi.mocked(calculate).mock.calls[0] as [CatalogEarthquake[], { referenceTimestamp: number }];
+    const [events, options] = vi.mocked(calculate).mock.calls[0] as [
+      CatalogEarthquake[],
+      { referenceTimestamp: number },
+    ];
     expect(events).toHaveLength(1);
     expect(options.referenceTimestamp).toBe(Math.floor(currentDate.getTime() / 1_000));
   });

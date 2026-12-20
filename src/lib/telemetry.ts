@@ -1,9 +1,7 @@
 /**
- * @fileoverview Sends a single privacy-bounded `app.startup` event to Microsoft Application Insights on first visit.
- * Mirrors `SessionLens/src/main/services/TelemetryService.ts` but runs in the browser: parses the same connection
- * string, persists a durable anonymous `installationId` in localStorage, and POSTs one `EventData` envelope to
- * `IngestionEndpoint/v2/track` per page load. No IP, page content, or personal data is sent in the payload;
- * the service may still log the connection IP server-side.
+ * @fileoverview Privacy-bounded anonymous visit counter: sends at most one
+ * `app.startup` event per page load to Microsoft Application Insights with a
+ * persistent random installation id. Failures are swallowed.
  */
 
 const DEFAULT_CONNECTION_STRING =
@@ -27,18 +25,19 @@ const EVENT_NAME = "app.startup";
 
 let startupTracked = false;
 
-/**
- * Extracts the ingestion identity and endpoint from an Application Insights connection string.
- */
-export const parseConnectionString = (connectionString: string): ApplicationInsightsConnection => {
+/** Extracts the instrumentation key and v2/track ingestion URL from a connection string. */
+export const parseConnectionString = (
+  connectionString: string,
+): ApplicationInsightsConnection => {
   const fields = new Map(
     connectionString
       .split(";")
       .filter(Boolean)
       .map((entry) => {
         const separator = entry.indexOf("=");
-        if (separator === -1) return [entry, ""] as const;
-        return [entry.slice(0, separator), entry.slice(separator + 1)] as const;
+        return separator === -1
+          ? ([entry, ""] as const)
+          : ([entry.slice(0, separator), entry.slice(separator + 1)] as const);
       }),
   );
   const instrumentationKey = fields.get("InstrumentationKey");
@@ -54,37 +53,38 @@ export const parseConnectionString = (connectionString: string): ApplicationInsi
 
 export const APPLICATION_INSIGHTS = parseConnectionString(CONNECTION_STRING);
 
-/**
- * Returns the durable anonymous identifier from localStorage, creating it when missing or malformed.
- */
-const getOrCreateInstallationId = (): string => {
-  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function getOrCreateInstallationId(): string {
+  const uuidPattern =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const generate = () =>
+    globalThis.crypto?.randomUUID?.() ??
+    `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   try {
-    if (typeof window === "undefined" || typeof window.localStorage === "undefined") return globalThis.crypto?.randomUUID?.() ?? "";
+    if (typeof window === "undefined" || typeof window.localStorage === "undefined") {
+      return globalThis.crypto?.randomUUID?.() ?? "";
+    }
     const existing = window.localStorage.getItem(STORAGE_KEY);
     if (existing && uuidPattern.test(existing)) return existing;
-    const next = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const next = generate();
     try {
       window.localStorage.setItem(STORAGE_KEY, next);
     } catch {
-      // Storage quota or privacy mode — still return the generated id for this visit.
+      // Storage quota or privacy mode: still return a per-visit identifier.
     }
     return next;
   } catch {
-    return globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    return generate();
   }
-};
+}
 
-/**
- * Resets the per-load guard. Intended for tests only.
- */
+/** Resets the per-load guard; intended for tests only. */
 export const resetTelemetryForTests = (): void => {
   startupTracked = false;
 };
 
 /**
- * Sends at most one `app.startup` event per page load to Application Insights.
- * Fire-and-forget: failures are swallowed so tracking never breaks the UI.
+ * Sends one anonymous `app.startup` event per page load. Honors Do Not Track and
+ * skips implicit network calls under NODE_ENV=test unless a fetcher is injected.
  */
 export async function trackAppStartup(options?: {
   fetcher?: TelemetryFetcher;
@@ -92,16 +92,15 @@ export async function trackAppStartup(options?: {
   locale?: string;
   platform?: string;
 }): Promise<void> {
-  if (typeof window === "undefined") return;
-  if (startupTracked) return;
+  if (typeof window === "undefined" || startupTracked) return;
   startupTracked = true;
-
-  // Avoid polluting unit-test fetch mocks; explicit fetcher is allowed in tests.
   if (process.env.NODE_ENV === "test" && !options?.fetcher) return;
 
-  // Respect explicit DNT if the browser signals it, but still allow counting when unset.
   try {
-    if (window.navigator.doNotTrack === "1" || (window.navigator as unknown as { msDoNotTrack?: string }).msDoNotTrack === "1") {
+    if (
+      window.navigator.doNotTrack === "1" ||
+      (window.navigator as unknown as { msDoNotTrack?: string }).msDoNotTrack === "1"
+    ) {
       return;
     }
   } catch {
@@ -111,7 +110,12 @@ export async function trackAppStartup(options?: {
   const fetcher: TelemetryFetcher = options?.fetcher ?? fetch;
   const version = options?.version ?? process.env.NEXT_PUBLIC_APP_VERSION ?? "0.0.0";
   const locale = options?.locale ?? window.navigator.language ?? "en";
-  const platform = options?.platform ?? (window.navigator as unknown as { userAgentData?: { platform?: string } }).userAgentData?.platform ?? window.navigator.platform ?? "web";
+  const platform =
+    options?.platform ??
+    (window.navigator as unknown as { userAgentData?: { platform?: string } }).userAgentData
+      ?.platform ??
+    window.navigator.platform ??
+    "web";
   const installationId = getOrCreateInstallationId();
   if (!installationId) return;
 
@@ -139,17 +143,13 @@ export async function trackAppStartup(options?: {
   });
 
   try {
-    const response = await fetcher(APPLICATION_INSIGHTS.ingestionUrl, {
+    await fetcher(APPLICATION_INSIGHTS.ingestionUrl, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body,
       keepalive: true,
     } as RequestInit & { keepalive?: boolean });
-    if (!response.ok) {
-      // Swallow ingestion failures — visit counting must not surface to the user.
-      return;
-    }
   } catch {
-    // Network or CORS failure — ignore.
+    // Network/CORS failures must never affect the dashboard.
   }
 }

@@ -1,7 +1,10 @@
 /**
- * @fileoverview Defines the i18n application service module and makes its contracts, integration responsibilities, side effects, and fallback behavior explicit to maintainers.
+ * @fileoverview Localized interface copy and methodology text for English and Turkish,
+ * with compile-time key parity between locales.
  */
-export type Locale = "en" | "tr";
+import type { Locale } from "./types";
+
+export type { Locale };
 
 export const LOCALES: readonly Locale[] = ["tr", "en"];
 
@@ -21,12 +24,11 @@ export function resolveLocale(savedLocale: string | null, browserLanguage: strin
   return LOCALES.find((locale) => locale === language) ?? "en";
 }
 
-/**
- * Performs the define translations operation for the i18n application service module, centralizing the calculation, state transition, side effects, and fallback semantics used by callers.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
-function defineTranslations<const T extends Record<string, string>>(translations: { en: T; tr: { [K in keyof NoInfer<T>]: string } }) {
+/** Keeps English and Turkish translation objects aligned by key at compile time. */
+function defineTranslations<const T extends Record<string, string>>(translations: {
+  en: T;
+  tr: { [K in keyof NoInfer<T>]: string };
+}) {
   return translations;
 }
 

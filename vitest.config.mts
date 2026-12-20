@@ -1,5 +1,5 @@
 /**
- * @fileoverview Defines the vitest.config repository configuration module and makes its contracts, integration responsibilities, side effects, and fallback behavior explicit to maintainers.
+ * @fileoverview Vitest configuration for the unit, integration, API, cache, and UI test suites.
  */
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
@@ -12,6 +12,7 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./vitest.setup.ts"],
+    include: ["tests/**/*.test.{ts,tsx}"],
     restoreMocks: true,
     clearMocks: true,
   },

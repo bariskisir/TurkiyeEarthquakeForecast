@@ -1,15 +1,17 @@
 /**
- * @fileoverview Verifies repository-wide browser security headers and the bandwidth-conscious dashboard refresh interval.
+ * @fileoverview Repository-wide browser security headers and polling cadence tests.
  */
 import { describe, expect, test } from "vitest";
 import nextConfig from "../next.config";
-import { FORECAST_REFRESH_POLL_MILLISECONDS } from "@/components/useDashboard";
+import { FORECAST_REFRESH_POLL_MILLISECONDS } from "@/hooks/useForecastData";
 
 describe("security and refresh configuration", () => {
   test("applies the browser security policy to every route", async () => {
     const routes = await nextConfig.headers?.();
     expect(routes).toHaveLength(1);
-    const headers = Object.fromEntries((routes?.[0].headers ?? []).map(({ key, value }) => [key, value]));
+    const headers = Object.fromEntries(
+      (routes?.[0].headers ?? []).map(({ key, value }) => [key, value]),
+    );
     expect(routes?.[0].source).toBe("/(.*)");
     expect(headers["Content-Security-Policy"]).toContain("frame-ancestors 'none'");
     expect(headers["Content-Security-Policy"]).toContain("https://*.basemaps.cartocdn.com");

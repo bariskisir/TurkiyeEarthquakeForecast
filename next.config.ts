@@ -1,10 +1,12 @@
 /**
- * @fileoverview Defines the next.config repository configuration module and makes its contracts, integration responsibilities, side effects, and fallback behavior explicit to maintainers.
+ * @fileoverview Next.js configuration: version injection, data tracing for the forecast API,
+ * and a strict browser security policy shared by every route.
  */
 import type { NextConfig } from "next";
 import packageInfo from "./package.json";
 
 const development = process.env.NODE_ENV === "development";
+
 const contentSecurityPolicy = [
   "default-src 'self'",
   `script-src 'self' 'unsafe-inline'${development ? " 'unsafe-eval'" : ""}`,
@@ -40,11 +42,6 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     "/api/forecast": ["./data/*.json"],
   },
-  /**
-   * Applies a single defensive browser policy to pages, assets, and API responses while retaining the CARTO tiles and inline framework bootstrap required by the dashboard.
-   *
-   * Development-only eval and WebSocket allowances keep source maps and hot reload functional without weakening the production policy.
-   */
   async headers() {
     return [{ source: "/(.*)", headers: securityHeaders }];
   },

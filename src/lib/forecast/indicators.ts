@@ -1,19 +1,107 @@
 /**
- * @fileoverview Implements the cell statistics stage of the forecast engine with deterministic catalogue-only calculations shared by every forecast method and magnitude threshold.
+ * @fileoverview Per-cell seismicity indicators and statistics: energy release,
+ * inter-event coefficient of variation, natural-time progress, rate-change z-value,
+ * magnitude deficit, and 3x3-neighbourhood aggregation.
  */
 import { SECONDS_PER_DAY, SECONDS_PER_YEAR } from "@/lib/time";
 import {
   CENTROID_DECAY_SECONDS,
+  ENERGY_CONSTANT,
+  ENERGY_EXPONENT_M,
   LATITUDE_CELL_COUNT,
   LONGITUDE_CELL_COUNT,
+  MINIMUM_GAPS_FOR_CV,
   NOWCAST_M_SMALL,
   NOWCAST_M_TARGET,
   RATE_CHANGE_RECENT_WINDOW_DAYS,
+  SQRT_ENERGY_CONSTANT,
+  SQRT_ENERGY_EXPONENT_M,
   TOTAL_CELL_COUNT,
 } from "./config";
-import { magnitudeToSqrtEnergy } from "./energy";
 import { cellInGrid, cellIndex, latitudeToRow, longitudeToColumn } from "./geometry";
+import { clamp } from "./numeric";
 import type { CellAccumulator, PreparedEvent } from "./types";
+
+/** Radiated seismic energy in Joules: E = 10^(1.5 M + 4.8). */
+export function magnitudeToEnergyJoules(magnitude: number): number {
+  return 10 ** (ENERGY_EXPONENT_M * magnitude + ENERGY_CONSTANT);
+}
+
+/** Square-root energy: sqrt(E) = 10^(0.75 M + 2.4). */
+export function magnitudeToSqrtEnergy(magnitude: number): number {
+  return 10 ** (SQRT_ENERGY_EXPONENT_M * magnitude + SQRT_ENERGY_CONSTANT);
+}
+
+/** Root-energy release rate over a time span in years. */
+export function sqrtEnergyRate(totalSqrtEnergy: number, timeSpanYears: number): number {
+  return timeSpanYears <= 0 ? 0 : totalSqrtEnergy / timeSpanYears;
+}
+
+/** Coefficient of variation of inter-event times; null when fewer than 3 gaps exist. */
+export function computeCoefficientOfVariation(
+  interEventGapSum: number,
+  interEventGapSumOfSquares: number,
+  gapCount: number,
+): number | null {
+  if (gapCount < MINIMUM_GAPS_FOR_CV) return null;
+  const meanGap = interEventGapSum / gapCount;
+  if (meanGap <= 0) return null;
+  const variance =
+    (interEventGapSumOfSquares - (interEventGapSum * interEventGapSum) / gapCount) /
+    (gapCount - 1);
+  if (variance < 0) return null;
+  return Math.sqrt(variance) / meanGap;
+}
+
+/** Habermann beta z-value comparing recent-window rate with long-term rate. */
+export function computeRateChangeZValue(
+  recentEventCount: number,
+  fullEventCount: number,
+  recentWindowDays: number,
+  fullSpanDays: number,
+): number | null {
+  if (fullSpanDays <= 0 || recentWindowDays <= 0 || fullEventCount <= 0) return null;
+  const longTermRate = fullEventCount / fullSpanDays;
+  const recentRate = recentEventCount / recentWindowDays;
+  const denominator = Math.sqrt(longTermRate / recentWindowDays);
+  if (denominator <= 0) return 0;
+  return (recentRate - longTermRate) / denominator;
+}
+
+/** Expected minus observed maximum magnitude, clamped to [-1, 5]. */
+export function computeMagnitudeDeficit(
+  expectedMaximumMagnitude: number,
+  observedMaximumMagnitude: number,
+  completenessMagnitude: number,
+): number | null {
+  if (!Number.isFinite(expectedMaximumMagnitude)) return null;
+  if (observedMaximumMagnitude < completenessMagnitude) return null;
+  return clamp(expectedMaximumMagnitude - observedMaximumMagnitude, -1, 5);
+}
+
+/** Mean observation quality over a neighbourhood. */
+export function computeMeanQuality(qualitySum: number, qualityCount: number): number {
+  return qualityCount <= 0 ? 0 : qualitySum / qualityCount;
+}
+
+/** Gutenberg-Richter expected small-event count between target events: 10^(b*(M_T - M_S)). */
+export function computeGRNormalisation(
+  bValue: number,
+  targetThreshold: number = NOWCAST_M_TARGET,
+  smallThreshold: number = NOWCAST_M_SMALL,
+): number {
+  return 10 ** (bValue * (targetThreshold - smallThreshold));
+}
+
+/** Bounded natural-time cycle progress 1 - exp(-n / N_GR); null before any target event. */
+export function computeNaturalTimeProgress(
+  smallEventCountSinceTarget: number,
+  grNormalisation: number,
+  hasHadTargetEvent: boolean,
+): number | null {
+  if (!hasHadTargetEvent) return null;
+  return 1 - Math.exp(-smallEventCountSinceTarget / Math.max(1, grNormalisation));
+}
 
 export interface NeighbourhoodStatistics {
   qualityWeightedCount: Float64Array;
@@ -38,11 +126,6 @@ export interface NeighbourhoodStatistics {
   hadTargetEvent: Uint8Array;
 }
 
-/**
- * Performs the empty accumulator operation for the cell statistics stage of the forecast engine, centralizing the calculation, state transition, side effects, and fallback semantics used by callers.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
 function emptyAccumulator(): CellAccumulator {
   return {
     latitudeWeighted: 0,
@@ -60,11 +143,7 @@ function emptyAccumulator(): CellAccumulator {
   };
 }
 
-/**
- * Performs the accumulate cells operation for the cell statistics stage of the forecast engine, centralizing the calculation, state transition, side effects, and fallback semantics used by callers.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
+/** Accumulates per-cell statistics in one pass over complete events above Mc. */
 export function accumulateCells(
   events: readonly PreparedEvent[],
   completenessMagnitude: number,
@@ -72,14 +151,19 @@ export function accumulateCells(
   indicatorStartTimestamp: number,
 ): CellAccumulator[] {
   const accumulators = Array.from({ length: TOTAL_CELL_COUNT }, emptyAccumulator);
-  const recentWindowStartTimestamp = currentTimestamp - RATE_CHANGE_RECENT_WINDOW_DAYS * SECONDS_PER_DAY;
+  const recentWindowStartTimestamp =
+    currentTimestamp - RATE_CHANGE_RECENT_WINDOW_DAYS * SECONDS_PER_DAY;
+
   for (const event of events) {
     const row = latitudeToRow(event.latitude);
     const column = longitudeToColumn(event.longitude);
     if (!cellInGrid(row, column)) continue;
     const accumulator = accumulators[cellIndex(row, column)];
     const ageYears = (currentTimestamp - event.timestamp) / SECONDS_PER_YEAR;
-    const centroidWeight = event.quality * 10 ** (0.3 * (event.magnitude - completenessMagnitude)) * Math.exp(-ageYears / (CENTROID_DECAY_SECONDS / SECONDS_PER_YEAR));
+    const centroidWeight =
+      event.quality *
+      10 ** (0.3 * (event.magnitude - completenessMagnitude)) *
+      Math.exp(-ageYears / (CENTROID_DECAY_SECONDS / SECONDS_PER_YEAR));
     accumulator.latitudeWeighted += event.latitude * centroidWeight;
     accumulator.longitudeWeighted += event.longitude * centroidWeight;
     accumulator.centroidWeight += centroidWeight;
@@ -94,17 +178,14 @@ export function accumulateCells(
     if (event.timestamp >= indicatorStartTimestamp) {
       accumulator.sqrtEnergySum += magnitudeToSqrtEnergy(event.magnitude);
       accumulator.fullWindowEventCount++;
-      if (event.timestamp >= recentWindowStartTimestamp) accumulator.recentWindowEventCount++;
+      if (event.timestamp >= recentWindowStartTimestamp) {
+        accumulator.recentWindowEventCount++;
+      }
     }
   }
   return accumulators;
 }
 
-/**
- * Performs the empty neighbourhood operation for the cell statistics stage of the forecast engine, centralizing the calculation, state transition, side effects, and fallback semantics used by callers.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
 function emptyNeighbourhood(): NeighbourhoodStatistics {
   return {
     qualityWeightedCount: new Float64Array(TOTAL_CELL_COUNT),
@@ -131,11 +212,13 @@ function emptyNeighbourhood(): NeighbourhoodStatistics {
 }
 
 /**
- * Builds neighbourhood statistics for the cell statistics stage of the forecast engine, including the validation and edge cases encoded by its typed contract.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
+ * Pools cell accumulators over 3x3 neighbourhoods and scans indicator events in time
+ * order to derive inter-event gaps and natural-time counters per neighbourhood.
  */
-export function buildNeighbourhoodStatistics(accumulators: readonly CellAccumulator[], indicatorEvents: readonly PreparedEvent[]): NeighbourhoodStatistics {
+export function buildNeighbourhoodStatistics(
+  accumulators: readonly CellAccumulator[],
+  indicatorEvents: readonly PreparedEvent[],
+): NeighbourhoodStatistics {
   const neighbourhood = emptyNeighbourhood();
   for (let row = 0; row < LATITUDE_CELL_COUNT; row++) {
     for (let column = 0; column < LONGITUDE_CELL_COUNT; column++) {
@@ -166,6 +249,7 @@ export function buildNeighbourhoodStatistics(accumulators: readonly CellAccumula
       }
     }
   }
+
   for (const event of indicatorEvents) {
     const eventRow = latitudeToRow(event.latitude);
     const eventColumn = longitudeToColumn(event.longitude);
@@ -195,12 +279,10 @@ export function buildNeighbourhoodStatistics(accumulators: readonly CellAccumula
   return neighbourhood;
 }
 
-/**
- * Builds historical maximum magnitude for the cell statistics stage of the forecast engine, including the validation and edge cases encoded by its typed contract.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
-export function buildHistoricalMaximumMagnitude(events: readonly PreparedEvent[]): Float64Array {
+/** Maximum observed magnitude over each cell's 3x3 neighbourhood using all prepared events. */
+export function buildHistoricalMaximumMagnitude(
+  events: readonly PreparedEvent[],
+): Float64Array {
   const maximumMagnitudes = new Float64Array(TOTAL_CELL_COUNT);
   for (const event of events) {
     const eventRow = latitudeToRow(event.latitude);
@@ -211,7 +293,9 @@ export function buildHistoricalMaximumMagnitude(events: readonly PreparedEvent[]
         const column = eventColumn + columnOffset;
         if (!cellInGrid(row, column)) continue;
         const index = cellIndex(row, column);
-        if (event.magnitude > maximumMagnitudes[index]) maximumMagnitudes[index] = event.magnitude;
+        if (event.magnitude > maximumMagnitudes[index]) {
+          maximumMagnitudes[index] = event.magnitude;
+        }
       }
     }
   }

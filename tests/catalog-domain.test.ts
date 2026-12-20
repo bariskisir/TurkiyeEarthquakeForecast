@@ -1,5 +1,6 @@
 /**
- * @fileoverview Defines the catalog domain.test Vitest specification, documenting expected success, failure, edge-case, and regression behavior without modifying immutable catalogue data.
+ * @fileoverview Unit tests for catalogue parsing, stable event identity, revision
+ * detection, deduplication, and recent-earthquake projections.
  */
 import { describe, expect, test } from "vitest";
 import {
@@ -10,13 +11,8 @@ import {
   mergeRawEvents,
   normalizeEvent,
   type RawCatalogEarthquake,
-} from "@/lib/catalog-domain";
+} from "@/lib/catalog/domain";
 
-/**
- * Builds a minimal deterministic raw earthquake record for the surrounding test scenario.
- *
- * Keeping this behavior in a named unit makes its inputs, outputs, side effects, and fallback semantics independently reviewable and testable.
- */
 function raw(overrides: Partial<RawCatalogEarthquake> = {}): RawCatalogEarthquake {
   return {
     id: 1,
@@ -37,9 +33,15 @@ function raw(overrides: Partial<RawCatalogEarthquake> = {}): RawCatalogEarthquak
 
 describe("catalog domain", () => {
   test("normalizes provider records and rejects invalid boundaries", () => {
-    expect(normalizeEvent(raw())).toMatchObject({ eventId: "event-1", magnitudeSpread: 0.3000000000000007, sourceCount: 2, isPrimary: true });
+    expect(normalizeEvent(raw())).toMatchObject({
+      eventId: "event-1",
+      magnitudeSpread: 0.3000000000000007,
+      sourceCount: 2,
+      isPrimary: true,
+    });
     expect(normalizeEvent(raw({ occurred_at: "invalid" }))).toBeNull();
     expect(normalizeEvent(raw({ latitude: Number.NaN }))).toBeNull();
+    expect(normalizeEvent(raw({ longitude: undefined }))).toBeNull();
   });
 
   test("uses stable identifier priority", () => {
@@ -58,7 +60,13 @@ describe("catalog domain", () => {
     const result = finalizeCatalog(accumulator);
     expect(result.events).toHaveLength(1);
     expect(result.events[0].magnitude).toBe(5.1);
-    expect(result.recentEarthquakes[5][0]).toMatchObject({ magnitude: 5.1, location: "Revised Ankara" });
+    expect(result.recentEarthquakes[5][0]).toMatchObject({
+      magnitude: 5.1,
+      location: "Revised Ankara",
+      depthKm: 8,
+      source: "afad",
+    });
+    expect(result.recentEarthquakes[6]).toHaveLength(0);
     expect(result.hasUpdates).toBe(true);
   });
 });
