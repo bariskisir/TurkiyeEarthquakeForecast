@@ -17,6 +17,7 @@ Leaflet map. Scores are **relative regional rankings, not occurrence probabiliti
 - `npm test` — deterministic Vitest unit, integration, UI, and golden-regression tests
 - `npm run study:windows` — offline calibration-window study
 - `npm run study:recurrence` — offline recurrence-pattern study
+- `npm run data:update` — append missing Sismik Harita events and generate missing snapshots
 
 Always run `npm run lint`, `npm run typecheck`, and `npm test` after changes.
 

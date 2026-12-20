@@ -23,10 +23,13 @@ npm install
 npm run lint
 npm run typecheck
 npm test
+npm run data:update
 npm run dev
 ```
 
 Open [http://localhost:3000](http://localhost:3000).
+
+`npm run data:update` appends missing Sismik Harita events to `data/*.json` and generates any missing yearly and current-year monthly snapshots.
 
 ## Architecture
 
